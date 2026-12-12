@@ -128,12 +128,12 @@ def delta (m : GlobalModel) (args : List String) (g g' : CanonGlobal) (hd : Head
     let d := sumOf a o br lv - sumOf b o br lv
     if d == 0 then none else some (flatCharge o name d (level := lv) (bearer := br) (statute := statute) (base := base))
 
-/-- Deduct `x` from an adult's wages, then self-employment, then pension. -/
+/-- Deduct `x` from an adult's Part 3 salaries-tax income (`wages`, then `pension`). Under IRO (Cap. 112) s. 26B (1) (read with ss. 12B and 42 (2) (a)), Part 4A concessionary deductions apply only against Salaries Tax or Part 7 Personal Assessment, never
+against standalone Part 4 unincorporated `selfEmployment` Profits Tax. -/
 def deductFrom (a : Json) (x : Int) : Json :=
   let w := min x (pos (TaxKernel.K.«wages».int a))
-  let s := min (x - w) (pos (TaxKernel.K.«selfEmployment».int a))
-  let p := min (x - w - s) (pos (TaxKernel.K.«pension».int a))
-  addI (addI (TaxKernel.K.«wages».addInt a (-w)) "selfEmployment" (-s)) "pension" (-p)
+  let p := min (x - w) (pos (TaxKernel.K.«pension».int a))
+  addI (TaxKernel.K.«wages».addInt a (-w)) "pension" (-p)
 
 def adultFields : List String := ["wages", "selfEmployment", "pension", "age"]
 
@@ -325,9 +325,9 @@ def hkRules (newbornAge : Int) : List Rule := [
     statute := "IRO s. 9 (1) (b), (2) (rental value: 10 % of the income from the employment for a house or flat)",
     taxable := fun a _ => bp (TaxKernel.K.«wages».int a) 1000, acts := [.add "wages" .pit] },
   { key := "homeLoanInterest", who := .household, name := "Home loan interest deduction",
-    statute := "IRO s. 26E (interest on a loan to acquire the dwelling used as the place of residence, up to HK$100,000 a year; HK$120,000 from 2024/25 for a taxpayer residing with a child born on or after 25 October 2023)",
+    statute := "IRO s. 26E, Sch. 3D (interest on a loan to acquire the dwelling used as the place of residence, up to HK$100,000 a year; HK$120,000 from 2024/25 for a taxpayer residing with a child born on or after 25 October 2023; priced directly in Salaries and PersonalAssessment under Part 4A so mandatory MPF, s. 26C 35 % cap and Part 4 isolation hold)",
     taxable := fun h _ => min (TaxKernel.K.«homeLoanInterest».int h)
-      (if ((TaxKernel.K.«children».arr h).toList).any (fun c => TaxKernel.K.«age».int c ≤ newbornAge) then 120000 else 100000), acts := [.deduct] },
+      (if ((TaxKernel.K.«children».arr h).toList).any (fun c => TaxKernel.K.«age».int c ≤ newbornAge) then 120000 else 100000), acts := [] },
   { key := "employerPensionContribution", who := .adult, name := "Employer MPF contributions",
     statute := "IRO s. 9 (1) (a) (iv) (employer discharges its primary contribution liability to a recognised retirement scheme; s. 8 (2) (cc) concerns withdrawal benefits)",
     taxable := fun a _ => TaxKernel.K.«employerPensionContribution».int a, acts := [] },
@@ -368,4 +368,9 @@ example : CnhkGlobal.HouseholdConcepts.bandTax [(0, 1000), (10000, 2000)] 25000 
 example : CnhkGlobal.HouseholdConcepts.bandTax [(0, 1000), (10000, 2000)] 8000 = 800 := by decide
 -- provenance: property (independent expected value: a zero-rate first band up to 10,000, then 20 % of 5,000 = 1,000)
 example : CnhkGlobal.HouseholdConcepts.bandTax [(0, 0), (10000, 2000)] 15000 = 1000 := by decide
+-- provenance: property (IRO ss. 12B, 42 (2) (a): Part 3/4A deduction routing leaves standalone Part 4 selfEmployment untouched)
+example : TaxKernel.K.«selfEmployment».int
+    (CnhkGlobal.HouseholdConcepts.deductFrom (Lean.Json.mkObj [("wages", Lean.toJson (0 : Int)), ("selfEmployment", Lean.toJson (500000 : Int)), ("pension", Lean.toJson (40000 : Int))]) 100000) = 500000 := by decide
+example : TaxKernel.K.«pension».int
+    (CnhkGlobal.HouseholdConcepts.deductFrom (Lean.Json.mkObj [("wages", Lean.toJson (30000 : Int)), ("selfEmployment", Lean.toJson (500000 : Int)), ("pension", Lean.toJson (90000 : Int))]) 100000) = 20000 := by decide
 -- B1 helper tests: end

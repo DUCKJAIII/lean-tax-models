@@ -1,9 +1,9 @@
 import CnhkGlobal.Model
 import CnhkGlobal.Y2026.Model
-import CnhkGlobal.Y2026.Model
 import CnhkGlobal.Periods
 import CnhkGlobal.Cover
 import CnhkGlobal.CxeConcepts
+import CnhkGlobal.PersonalAssessment
 import TaxKernel.Global2
 import TaxKernel.Keys
 import TaxKernel.KeyRead
@@ -14,7 +14,8 @@ import TaxKernel.KeyRead
 Hong Kong, Inland Revenue Ordinance (Cap. 112).
 
 * Household `rentalIncome`: property tax at the standard rate of 15 % on the net assessable value, the rent less the 20 % statutory allowance for repairs and outgoings (s. 5 (1), 5B (2)).
-* Adults' `selfEmployment`: profits tax of an unincorporated business (s. 14), two-tiered: 7.5 % on the first HKD 2,000,000 of assessable profits and 15 % on the rest (s. 14 (2), Schedule 8 Part 2), per person.
+* Adults' `selfEmployment`: profits tax of an unincorporated business (s. 14), after mandatory self-employed MPF deduction under s. 16AA and Schedule 3B (Cap. 485 s. 7C), two-tiered: 7.5 % on the first HKD 2,000,000 of assessable profits and 15 % on the rest (s. 14 (2) (b), Schedule 8A s. 2), per person; reduced in 2025/26 by 100 % up to HKD 3,000 under s. 100 (2) and Schedule 43 item 2 (Ord. No. 2 of 2026 s. 6).
+* Part 7 Personal Assessment (`CnhkGlobal.PersonalAssessment`): rational election under ss. 40B-43 and s. 100 (4)-(5) aggregating Parts 2, 3 and 4 income with Part 4A deductions, Part 4 business losses and Part 5 allowances whenever advantageous (`optimalTotal < schedularTotal`).
 * Company `dividendsReceived`: s. 26 (a): dividends from a corporation chargeable to profits tax are not included in assessable profits.
 * Interest and dividends of individuals stay untaxed (no tax on them in Hong Kong).
 
@@ -79,13 +80,34 @@ set_option linter.unusedVariables false in
 def charges (m : GlobalModel) (args : List String) (g : CanonGlobal) : List Charge :=
   if g.companyOnly then [] else
   let h := g.household
-  (if true then (let x := h.rentalIncome; if 0 < x then [charge .pit "Property tax" x (fun y => pct 8000 (pos y)) (fun y => pct 1500 y) (event := "household rent") (statute := "IRO s. 5 (1), 5B (2) (15 % of the rent less 20 %)")] else []) else [])
-  ++ (if true then (((seOf g).filterMap fun (i, x) => if 0 < x then some (charge .pit "Profits tax (unincorporated business)" x id (fun y => (Schedule.ofList [(0, 750), (2000000, 1500)]).tax Rule.unitDown y) (event := s!"adult {i + 1}") (statute := "IRO s. 14 (2), Schedule 8 Part 2: 7.5 % on the first HKD 2,000,000, 15 % above")) else none)) else [])
+  let p := PersonalAssessment.paramsOf m
+  (let x := h.rentalIncome
+   if 0 < x then
+     [charge .pit "Property tax" x (fun y => pct 8000 (pos y)) (fun y => pct 1500 y)
+       (event := "household rent") (statute := "IRO (Cap. 112) s. 5 (1), (1A) (b) (ii), 5B (2) (15 % of the rent less 20 %)")]
+   else [])
+  ++ (h.adults.zipIdx.filterMap fun (a, i) => PersonalAssessment.unincorporatedProfitsCharge p h i a)
+
+-- provenance: property (every MF household statutory charge satisfies Charge.WF)
+theorem charges_wf (m : GlobalModel) (args : List String) (g : CanonGlobal) :
+    ∀ c ∈ charges m args g, c.WF := by
+  intro c hc
+  unfold charges at hc
+  split at hc
+  · simp at hc
+  · simp only [List.mem_append] at hc
+    rcases hc with hProp | hProf
+    · split at hProp
+      · simp only [List.mem_singleton] at hProp; subst hProp; exact charge_wf ..
+      · simp at hProp
+    · simp only [List.mem_filterMap] at hProf
+      obtain ⟨⟨a, i⟩, _, hEq⟩ := hProf
+      exact PersonalAssessment.unincorporatedProfitsCharge_wf _ _ _ _ c hEq
 
 /-- Dividends a company receives that the statute leaves out of its taxable profit (participation or intercorporate
 dividend rule; see the module doc). `company.foreignDividendsReceived`: the part of `dividendsReceived` paid by
 non-resident companies, outside the domestic rule (absent: 0). -/
-def exemptDivs (m : GlobalModel) (g : CanonGlobal) : Int :=
+def exemptDivs (_m : GlobalModel) (g : CanonGlobal) : Int :=
   let co := g.company
   let dom := pos (co.dividendsReceived - pos (TaxKernel.K.«foreignDividendsReceived».int (match g.raw.getObjVal? TaxKernel.K.«company».name with | .ok j => j | _ => Json.null) 0))
   min (pos co.dividendsReceived) ((if true && decide (0 ≤ g.company.participationBp) then pct 10000 dom else 0))
@@ -111,7 +133,8 @@ def family (m : GlobalModel) : Family :=
   { name := "statutory corrections (household heads)", covers := [],
      run := fun args g _ => charges m args g ++ coCharges m args g }
 
-def withMF (m : GlobalModel) : GlobalModel := { m with families := m.families.map (wrapCit m) ++ [family m] }
+def withMF (m : GlobalModel) : GlobalModel :=
+  { m with families := m.families.map (wrapCit m) ++ [family m, PersonalAssessment.family m] }
 
 -- base: CnhkGlobal.Cover.dated
 def before : DatedModel := CnhkGlobal.Cover.dated

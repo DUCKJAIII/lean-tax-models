@@ -534,43 +534,142 @@ def disabledAscendantAllowance (p : Params) (c : Canon) : Int :=
         jflag a "commissionerSatisfiedAgreement" == some true))
   Int.ofNat ((ascendantsRaw c).filter eligible).length * p.disabledDependant
 
+/-- Maximum age at year-end for a child born on or after 25 October 2023 (IRO ss. 26E (2A) (b) (i), 26Y (5A) (b) (i)). -/
+def newbornMaxAge (p : Params) : Nat := if p.ya == "2025/26" then 2 else 3
+
+/-- Sch. 3D / Sch. 3G residence deduction ceiling: $100,000 basic, $120,000 with eligible child born on/after 25 Oct 2023. -/
+def residenceCeiling (p : Params) (c : Canon) : Int :=
+  if c.children.any (fun ch => ch.age ≤ newbornMaxAge p) then 120000 else 100000
+
+/-- IRO s. 12 (1) (e), Sch. 3A: expenses of self-education paid by the employee, capped at $100,000 per person. -/
+def selfEducationDeduction (c : Canon) (i : Nat) : Int :=
+  min (pos (jnum (jget (adultRaw c i) "selfEducationExpenses"))) 100000
+
+/-- IRO s. 26E, Sch. 3D: home loan interest deduction (household aggregate + per-adult claims, capped at the year's dwelling ceiling). -/
+def homeLoanInterestAdult (p : Params) (c : Canon) (i : Nat) : Int :=
+  min (pos (jnum (jget (adultRaw c i) "homeLoanInterest"))) (residenceCeiling p c)
+
+def homeLoanInterestHousehold (p : Params) (c : Canon) : Int :=
+  min (pos (jnum (jget c.raw "homeLoanInterest"))) (residenceCeiling p c)
+
+/-- IRO ss. 26X-26Y, Sch. 3G: deduction for domestic rents (household aggregate + per-adult claims, capped at the year's tenancy ceiling). -/
+def domesticRentsAdult (p : Params) (c : Canon) (i : Nat) : Int :=
+  min (pos (jnum (jget (adultRaw c i) "domesticRents"))) (residenceCeiling p c)
+
+def domesticRentsHousehold (p : Params) (c : Canon) : Int :=
+  min (pos (jnum (jget c.raw "domesticRents"))) (residenceCeiling p c)
+
+/-- IRO s. 26K (3), Sch. 3E: qualifying VHIS premiums, capped at $8,000 per insured person. -/
+def vhisFromJson (j : Json) : Int :=
+  let perInsured := match jget j "vhisInsuredAmounts" with
+    | .arr a => a.toList.foldl (fun acc x => acc + min (pos (jnum x)) 8000) 0
+    | _ => 0
+  let count := match (jget j "vhisInsuredCount").getNat? with | .ok n => max 1 n | _ => 1
+  let lump := min (pos (jnum (jget j "vhisPremiums"))) (8000 * Int.ofNat count)
+  perInsured + lump
+
+def vhisAdult (c : Canon) (i : Nat) : Int := vhisFromJson (adultRaw c i)
+def vhisHousehold (c : Canon) : Int := vhisFromJson c.raw
+
+/-- IRO ss. 26O, 26S, 26U, Sch. 3F: per-adult qualifying deferred annuity premiums and TVC MPF contributions. -/
+def qdapTvcAdultOwn (c : Canon) (i : Nat) : Int :=
+  pos (jnum (jget (adultRaw c i) "qualifyingAnnuityPremiums")) + pos (jnum (jget (adultRaw c i) "tvcContributions"))
+
+def qdapHousehold (c : Canon) : Int :=
+  pos (jnum (jget c.raw "qualifyingAnnuityPremiums"))
+
+/-- Direct per-adult elderly residential care expenses (IRO s. 26D, Sch. 3C) when `dependentAscendants` is not used. -/
+def directElderlyCareAdult (p : Params) (c : Canon) (i : Nat) : Int :=
+  if !(ascendantsRaw c).isEmpty then 0 else
+  let r := adultRaw c i
+  let cnt := match (jget r "elderlyCareDependantCount").getNat? with | .ok n => max 1 n | _ => 1
+  min (pos (jnum (jget r "elderlyCareExpenses"))) (p.elderlyCareMax * Int.ofNat cnt)
+
+/-- Direct per-adult dependent parent/grandparent counts (IRO ss. 30, 30A, Sch. 4) when `dependentAscendants` is not used. -/
+def directParentAllowanceAdult (p : Params) (c : Canon) (i : Nat) : Int :=
+  if !(ascendantsRaw c).isEmpty then 0 else
+  let r := adultRaw c i
+  let natOf (k : String) : Int := match (jget r k).getNat? with | .ok n => Int.ofNat n | _ => 0
+  natOf "dependentParents60" * p.ascendant60OrScheme
+    + natOf "dependentParents60Residing" * (2 * p.ascendant60OrScheme)
+    + natOf "dependentParents55To59" * p.ascendant55To59
+    + natOf "dependentParents55To59Residing" * (2 * p.ascendant55To59)
+
 /-- The household's salaries tax for the year of `p`. -/
 def compute (p : Params) (c : Canon) : Result :=
   let a1 : Adult := c.adults.headD {}
   let kids := childAllowance p c + disabledChildAllowance p c
   let gifts := if pos c.charitable ≥ p.donationMin then pos c.charitable else 0
-  let pc := pos c.pensionContributions
-  let i1 := assessableIncome p c 0 a1
-  let pd1 := personalDisabilityAllowance p c 0
+  let pc := pos c.pensionContributions + qdapHousehold c
+  let i1Raw := assessableIncome p c 0 a1
+  let ed1 := min i1Raw (selfEducationDeduction c 0)
+  let i1 := i1Raw
+  let pd1 := personalDisabilityAllowance p c 0 + directParentAllowanceAdult p c 0
   let m1 := employeeRetirementDeductionBase p c 0 a1
+  let hliHh := homeLoanInterestHousehold p c
+  let drHh := domesticRentsHousehold p c
+  let vhisHh := vhisHousehold c
+  let resCap := residenceCeiling p c
   match (c.adults.drop 1).head? with
   | none =>
     let spa := singleParentAllowance p c 0
-    let d1 := ownDed p i1 m1 pc gifts + elderlyCareDeduction p c
+    let tvc1 := pc + qdapTvcAdultOwn c 0
+    let hli1 := min (hliHh + homeLoanInterestAdult p c 0) resCap
+    let dr1 := min (drHh + domesticRentsAdult p c 0) resCap
+    let vh1 := vhisHh + vhisAdult c 0
+    let care1 := elderlyCareDeduction p c + directElderlyCareAdult p c 0
+    let d1 := ed1 + ownDed p i1Raw m1 tvc1 gifts + hli1 + dr1 + vh1 + care1
     { mode := "single", childTo := "adult 1",
       items := [assess p "adult 1" i1 d1 (p.basic + pd1 + kids + spa + siblingAllowance p c + disabledSiblingAllowance p c + ascendantAllowance p c + disabledAscendantAllowance p c)].filter (·.income > 0) }
   | some a2 =>
-    let i2 := assessableIncome p c 1 a2
-    let pd2 := personalDisabilityAllowance p c 1
+    let i2Raw := assessableIncome p c 1 a2
+    let ed2 := min i2Raw (selfEducationDeduction c 1)
+    let i2 := i2Raw
+    let pd2 := personalDisabilityAllowance p c 1 + directParentAllowanceAdult p c 1
     let m2 := employeeRetirementDeductionBase p c 1 a2
-    let (t1, t2) := share pc (i1 > 0) (i2 > 0)
+    let (t1s, t2s) := share pc (i1 > 0) (i2 > 0)
+    let t1 := t1s + qdapTvcAdultOwn c 0
+    let t2 := t2s + qdapTvcAdultOwn c 1
     let (g1, g2) := share gifts (i1 > 0) (i2 > 0)
-    let d1 := ownDed p i1 m1 t1 g1
-    let d2 := ownDed p i2 m2 t2 g2
+    let (hli1s, hli2s) := share hliHh (i1 > 0) (i2 > 0)
+    let (dr1s, dr2s) := share drHh (i1 > 0) (i2 > 0)
+    let (vh1s, vh2s) := share vhisHh (i1 > 0) (i2 > 0)
+    let hli1 := min (hli1s + homeLoanInterestAdult p c 0) resCap
+    let hli2 := min (hli2s + homeLoanInterestAdult p c 1) resCap
+    let dr1 := min (dr1s + domesticRentsAdult p c 0) resCap
+    let dr2 := min (dr2s + domesticRentsAdult p c 1) resCap
+    let vh1 := vh1s + vhisAdult c 0
+    let vh2 := vh2s + vhisAdult c 1
+    let care1 := directElderlyCareAdult p c 0
+    let care2 := directElderlyCareAdult p c 1
+    let d1 := ed1 + ownDed p i1Raw m1 t1 g1 + hli1 + dr1 + vh1 + care1
+    let d2 := ed2 + ownDed p i2Raw m2 t2 g2 + hli2 + dr2 + vh2 + care2
     if c.married then
       if i1 > 0 && i2 > 0 then
         let s1 := [assess p "adult 1" i1 d1 (p.basic + pd1 + kids), assess p "adult 2" i2 d2 (p.basic + pd2)]
         let s2 := [assess p "adult 1" i1 d1 (p.basic + pd1), assess p "adult 2" i2 d2 (p.basic + pd2 + kids)]
         let sep := if total s2 < total s1 then (s2, "adult 2") else (s1, "adult 1")
-        let jd := min (pos m1) p.mpfMax + min (pos m2) p.mpfMax + min t1 p.tvcMax + min t2 p.tvcMax
-          + min (g1 + g2) ((i1 + i2) * p.donationBp / BP)
+        let hliJ := min (hliHh + homeLoanInterestAdult p c 0 + homeLoanInterestAdult p c 1) resCap
+        let drJ := min (drHh + domesticRentsAdult p c 0 + domesticRentsAdult p c 1) resCap
+        let jd := ed1 + ed2 + min (pos m1) p.mpfMax + min (pos m2) p.mpfMax + min t1 p.tvcMax + min t2 p.tvcMax
+          + hliJ + drJ + vh1 + vh2 + care1 + care2 + min (g1 + g2) ((i1Raw + i2Raw) * p.donationBp / BP)
         let j := assess p "adults 1 and 2 (joint assessment)" (i1 + i2) jd (p.married + kids + pd1 + pd2)
         let condA := sep.1.any fun a => a.deductions + a.allowances > a.income
         let condB := sep.1.all fun a => a.nci > 0
         if (condA || condB) && j.due < total sep.1 then { mode := "joint", childTo := "adults 1 and 2", items := [j] }
         else { mode := "separate", childTo := sep.2, items := sep.1 }
-      else if i1 > 0 then { mode := "separate", childTo := "adult 1", items := [assess p "adult 1" i1 d1 (zeroIncomeSpouseAllowance p c 1 + kids + pd1 + disabledSpouseAllowance p c 1)] }
-      else if i2 > 0 then { mode := "separate", childTo := "adult 2", items := [assess p "adult 2" i2 d2 (zeroIncomeSpouseAllowance p c 0 + kids + pd2 + disabledSpouseAllowance p c 0)] }
+      else if i1 > 0 then
+        let jd1 := ed1 + ownDed p i1Raw m1 (t1 + t2) (g1 + g2)
+          + min (hliHh + homeLoanInterestAdult p c 0 + homeLoanInterestAdult p c 1) resCap
+          + min (drHh + domesticRentsAdult p c 0 + domesticRentsAdult p c 1) resCap
+          + vhisHh + vhisAdult c 0 + vhisAdult c 1 + care1 + care2
+        { mode := "separate", childTo := "adult 1", items := [assess p "adult 1" i1 jd1 (zeroIncomeSpouseAllowance p c 1 + kids + pd1 + pd2 + disabledSpouseAllowance p c 1)] }
+      else if i2 > 0 then
+        let jd2 := ed2 + ownDed p i2Raw m2 (t1 + t2) (g1 + g2)
+          + min (hliHh + homeLoanInterestAdult p c 0 + homeLoanInterestAdult p c 1) resCap
+          + min (drHh + domesticRentsAdult p c 0 + domesticRentsAdult p c 1) resCap
+          + vhisHh + vhisAdult c 0 + vhisAdult c 1 + care1 + care2
+        { mode := "separate", childTo := "adult 2", items := [assess p "adult 2" i2 jd2 (zeroIncomeSpouseAllowance p c 0 + kids + pd1 + pd2 + disabledSpouseAllowance p c 0)] }
       else { mode := "separate", childTo := "", items := [] }
     else
       let s1 := [assess p "adult 1" i1 d1 (p.basic + pd1 + kids + singleParentAllowance p c 0), assess p "adult 2" i2 d2 (p.basic + pd2)]
@@ -659,6 +758,20 @@ def line (p : Params) (_ : List String) (c : Canon) : Json :=
   let p := if hasDisabledSpouse then
       { p with statute := p.statute ++ "; s. 31A (1), (4) (a), Sch. 4: $75,000 disabled dependent spouse allowance with established s. 29 entitlement; cohabiting zero-salaries-income spouse subset" }
     else p
+  let hasSelfEd := c.adults.zipIdx.any (fun (_, i) => selfEducationDeduction c i > 0)
+  let p := if hasSelfEd then { p with statute := p.statute ++ "; s. 12 (1) (e), Sch. 3A: expenses of self-education" } else p
+  let hasHli := homeLoanInterestHousehold p c > 0 || c.adults.zipIdx.any (fun (_, i) => homeLoanInterestAdult p c i > 0)
+  let p := if hasHli then { p with statute := p.statute ++ "; s. 26E, Sch. 3D: home loan interest deduction" } else p
+  let hasDomRent := domesticRentsHousehold p c > 0 || c.adults.zipIdx.any (fun (_, i) => domesticRentsAdult p c i > 0)
+  let p := if hasDomRent then { p with statute := p.statute ++ "; ss. 26X-26Y, Sch. 3G: deduction for domestic rents" } else p
+  let hasVhis := vhisHousehold c > 0 || c.adults.zipIdx.any (fun (_, i) => vhisAdult c i > 0)
+  let p := if hasVhis then { p with statute := p.statute ++ "; s. 26K, Sch. 3E: qualifying VHIS premiums" } else p
+  let hasQdap := qdapHousehold c > 0 || c.adults.zipIdx.any (fun (_, i) => qdapTvcAdultOwn c i > 0)
+  let p := if hasQdap then { p with statute := p.statute ++ "; ss. 26O, 26U, Sch. 3F: qualifying deferred annuity premiums" } else p
+  let hasDirectCare := c.adults.zipIdx.any (fun (_, i) => directElderlyCareAdult p c i > 0)
+  let p := if hasDirectCare then { p with statute := p.statute ++ s!"; s. 26D, Sch. 3C: elderly residential care expenses (ceiling {p.elderlyCareMax})" } else p
+  let hasDirectParents := c.adults.zipIdx.any (fun (_, i) => directParentAllowanceAdult p c i > 0)
+  let p := if hasDirectParents then { p with statute := p.statute ++ "; ss. 30, 30A, Sch. 4: dependent parent/grandparent allowance" } else p
   let hasDisabledChild := disabledChildAllowance p c > 0
   let hasPersonalDisability := c.adults.zipIdx.any fun (_, i) => personalDisabilityAllowance p c i > 0
   let p := if hasPersonalDisability then
@@ -773,10 +886,7 @@ def notes (p : Params) (g : CanonGlobal) : List String :=
   if g.companyOnly then [] else
   let c := g.household
   let pre := s!"CN-HK salaries tax {p.ya}: "
-  (c.adults.zipIdx.filterMap fun (a, i) => if a.selfEmployment > 0 then
-      some (pre ++ s!"adult {i + 1} selfEmployment: profits tax on an unincorporated business (IRO s. 14, Sch. 8A) and personal assessment (Part 7) not computed") else none)
-  ++ (if c.rentalIncome > 0 then [pre ++ "household rentalIncome: property tax (IRO s. 5) and personal assessment not computed (property tax is charged on income items of kind rent)"] else [])
-  ++ (c.children.zipIdx.filterMap fun (ch, i) => if childUnknown c i ch.age then
+  (c.children.zipIdx.filterMap fun (ch, i) => if childUnknown c i ch.age then
       some (pre ++ s!"child {i + 1} (age {ch.age}): full-time education or disability not given (IRO s. 31 (1) (b), (c)): child allowance not granted") else none)
   ++ (c.children.zipIdx.filterMap fun (ch, i) => if !c.married && childEligible c i ch.age && careUnpriced c i then
       some (pre ++ s!"child {i + 1}: sole/predominant care and caregiver not fully given, or care is part-year (IRO s. 32); single-parent allowance not computed for this child; Commissioner apportionment not inferred") else none)
