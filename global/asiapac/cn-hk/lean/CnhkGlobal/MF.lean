@@ -29,7 +29,7 @@ open TaxKernel TaxKernel.Global Lean
 def pct (bp x : Int) : Int := divR .down (bp * x) BP
 
 /-- An adult's wages raised by `d` (the year's own PIT then taxes the amount at its scale). -/
-def addWages (c : Canon) (i : Nat) (d : Int) : Canon :=
+def addWages (c : HouseholdLine) (i : Nat) (d : Int) : HouseholdLine :=
   { c with adults := c.adults.zipIdx.map (fun (a, k) => if k == i then { a with wages := a.wages + d } else a),
            raw := let as := TaxKernel.K.«adults».arr c.raw
                   if i < as.size then c.raw.setObjVal! TaxKernel.K.«adults».name (Json.arr (as.modify i fun a => a.setObjVal! TaxKernel.K.«wages».name (toJson (TaxKernel.K.«wages».int a + d)))) else c.raw }
@@ -73,8 +73,8 @@ def viaRecord (m : GlobalModel) (args : List String) (g : CanonGlobal) (name : S
   | some f =>
     let n := g.incomes.length
     let g' : CanonGlobal := { g with incomes := g.incomes ++ [{ kind := k, amount := x }] }
-    let ev := s!"income {n + 1}"
-    ((f.run args g' []).filter (fun c => c.event == ev || c.event.startsWith (ev ++ " "))).map fun c => { c with event := event }
+    -- L057 (reviewer D10): the record's charges by the index the making rule tags (`Charge.record`), not by the event text
+    ((f.run args g' []).filter (fun c => c.record == some n)).map fun c => { c with event := event, record := none }
 
 set_option linter.unusedVariables false in
 def charges (m : GlobalModel) (args : List String) (g : CanonGlobal) : List Charge :=
@@ -84,7 +84,7 @@ def charges (m : GlobalModel) (args : List String) (g : CanonGlobal) : List Char
   (let x := h.rentalIncome
    if 0 < x then
      [charge .pit "Property tax" x (fun y => pct 8000 (pos y)) (fun y => pct 1500 y)
-       (event := "household rent") (statute := "IRO (Cap. 112) s. 5 (1), (1A) (b) (ii), 5B (2) (15 % of the rent less 20 %)")]
+       (eventTag := some .householdRent) (statute := "IRO (Cap. 112) s. 5 (1), (1A) (b) (ii), 5B (2) (15 % of the rent less 20 %)")]
    else [])
   ++ (h.adults.zipIdx.filterMap fun (a, i) => PersonalAssessment.unincorporatedProfitsCharge p h i a)
 
@@ -140,5 +140,24 @@ def withMF (m : GlobalModel) : GlobalModel :=
 def before : DatedModel := CnhkGlobal.Cover.dated
 
 def dated : DatedModel := { before with base := withMF before.base, years := before.years.map withMF }
+
+-- O3C literal pins: begin
+-- provenance: property (year parameter routing selects 2025/26 on base model and 2026/27 on Y2026.model)
+#guard (PersonalAssessment.paramsOf CnhkGlobal.model).ya == "2025/26"
+#guard (PersonalAssessment.paramsOf CnhkGlobal.Y2026.model).ya == "2026/27"
+-- provenance: statute (IRO s. 5 (1), 5B (2): property tax 15 % of rent less 20 % repairs allowance; s. 14 (2) (b), Sch. 8A s. 2: 7.5 % on first 2,000,000, 15 % above; age 66 is exempt from mandatory MPF under Cap. 485 Sch. 1 and 2026/27 has no Sch. 43 reduction)
+-- rent 100,003: net 80 % = 80,002.4 -> 80,002; 15 % = 12,000.3 -> 12,000
+-- self-employment 2,000,100 (age 66, 2026/27): 2,000,000 * 7.5 % = 150,000 + 100 * 15 % = 15 -> 150,015
+-- self-employment 2,010,000 (age 66, 2026/27): 150,000 + 10,000 * 15 % = 1,500 -> 151,500
+#guard (charges CnhkGlobal.Y2026.model [] (CanonGlobal.ofCanon { id := "a", adults := [{ age := 66, selfEmployment := 2000100 }], rentalIncome := 100003 })).map (·.due) == [12000, 150015]
+#guard (charges CnhkGlobal.Y2026.model [] (CanonGlobal.ofCanon { id := "a", adults := [{ age := 66, selfEmployment := 2010000 }] })).map (·.due) == [151500]
+-- provenance: statute (IRO s. 16AA, Sch. 3B: age 40 self-employed mandatory MPF deducts 18,000 -> 1,982,100 * 7.5 % = 148,657 and 1,992,000 * 7.5 % = 149,400; 2025/26 s. 100 (2), Sch. 43 item 2 reduces due by 3,000 -> 145,657 and 146,400)
+#guard (charges CnhkGlobal.model [] (CanonGlobal.ofCanon { id := "a", adults := [{ age := 40, selfEmployment := 2000100 }], rentalIncome := 100003 })).map (·.due) == [12000, 145657]
+#guard (charges CnhkGlobal.model [] (CanonGlobal.ofCanon { id := "a", adults := [{ age := 40, selfEmployment := 2010000 }] })).map (·.due) == [146400]
+#guard (charges CnhkGlobal.Y2026.model [] (CanonGlobal.ofCanon { id := "a", adults := [{ age := 40, selfEmployment := 2000100 }], rentalIncome := 100003 })).map (·.due) == [12000, 148657]
+#guard (charges CnhkGlobal.Y2026.model [] (CanonGlobal.ofCanon { id := "a", adults := [{ age := 40, selfEmployment := 2010000 }] })).map (·.due) == [149400]
+-- provenance: statute (IRO s. 26 (a): a dividend from a corporation chargeable to profits tax is not included: 100 % exempt)
+#guard exemptDivs CnhkGlobal.model { id := "c", entity := .company, household := { id := "c" }, company := { dividendsReceived := 500003 } } == 500003
+-- O3C literal pins: end
 
 end CnhkGlobal.MF

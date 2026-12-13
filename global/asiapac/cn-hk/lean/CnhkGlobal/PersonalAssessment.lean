@@ -47,21 +47,21 @@ Assessment are set off and refunded to the extent of the excess (`s. 43 (2), (3)
 namespace CnhkGlobal.PersonalAssessment
 open TaxKernel TaxKernel.Global Lean
 
-/-- Select the year of assessment's statutory parameter record from `m.year`. -/
+/-- Select the year of assessment's statutory parameter record from `m.year` (`≥ 2026` -> `2026/27`, otherwise `2025/26`). -/
 def paramsOf (m : GlobalModel) : Salaries.Params :=
-  if m.year == "2026" then Y2026.p26 else Salaries.p25
+  if m.year ≥ 2026 then Y2026.p26 else Salaries.p25
 
 /-! ## Part 4 self-employed mandatory MPF (`s. 16AA`, `Sch. 3B`, `Cap. 485 s. 7C`) & unincorporated Profits Tax -/
 
 /-- Mandatory employee retirement deduction allowable under Part 4A (`s. 26G`, `Sch. 3B`), used to reduce the remaining
 `s. 16AA (2) (b)` self-employed ceiling so the combined mandatory MPF deduction never exceeds `Sch. 3B` ($18,000). -/
-def empMpfAllowable (p : Salaries.Params) (c : Canon) (i : Nat) (a : Adult) : Int :=
+def empMpfAllowable (p : Salaries.Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Int :=
   if Salaries.assessableIncome p c i a > 0 then
     min (pos (Salaries.employeeRetirementDeductionBase p c i a)) (pos p.mpfMax)
   else 0
 
 /-- Optional supplied record of actual mandatory self-employed MPF payments in the assessment year. -/
-def actualMpfSelfEmployedPaid (p : Salaries.Params) (c : Canon) (i : Nat) : Option Int :=
+def actualMpfSelfEmployedPaid (p : Salaries.Params) (c : HouseholdLine) (i : Nat) : Option Int :=
   let r := Salaries.jget (Salaries.adultRaw c i) "mandatoryMpfSelfEmployedPayments"
   match (Salaries.jget r "amountPaid").getNat? with
   | .ok paid => if Salaries.jstr (Salaries.jget r "yearOfAssessment") == p.ya then some (Int.ofNat paid) else none
@@ -69,30 +69,30 @@ def actualMpfSelfEmployedPaid (p : Salaries.Params) (c : Canon) (i : Nat) : Opti
 
 /-- Self-employed mandatory MPF contribution paid (`Cap. 485 s. 7C`, `Sch. 2 item 3` $85,200/yr, `Sch. 3 item 3`
 $360,000/yr, 5 % for ages 18 to below 65 when no explicit payment record is supplied). -/
-def seMpfPaid (p : Salaries.Params) (c : Canon) (i : Nat) (a : Adult) : Int :=
+def seMpfPaid (p : Salaries.Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Int :=
   (actualMpfSelfEmployedPaid p c i).getD (Salaries.mpfMandatory a.age a.selfEmployment)
 
 /-- Allowable `s. 16AA (1)-(2)` deduction against Part 4 unincorporated business profits: capped at `Sch. 3B` ($18,000)
 less any `s. 26G` employee deduction (`s. 16AA (2) (b)`), and never exceeding the positive business profit. -/
-def seMpfDeduction (p : Salaries.Params) (c : Canon) (i : Nat) (a : Adult) : Int :=
+def seMpfDeduction (p : Salaries.Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Int :=
   let emp := empMpfAllowable p c i a
   let remCap := pos (pos p.mpfMax - emp)
   min (pos a.selfEmployment) (min (pos (seMpfPaid p c i a)) remCap)
 
 -- provenance: property (statutory invariant of IRO s. 16AA (2) (b) & Sch. 3B: combined s. 26G + s. 16AA <= mpfMax)
 /-- Combined employee (`s. 26G`) and self-employed (`s. 16AA`) mandatory MPF deductions never exceed `p.mpfMax`. -/
-theorem mpf_combined_le_max (p : Salaries.Params) (c : Canon) (i : Nat) (a : Adult) :
+theorem mpf_combined_le_max (p : Salaries.Params) (c : HouseholdLine) (i : Nat) (a : Adult) :
     empMpfAllowable p c i a + seMpfDeduction p c i a ≤ pos p.mpfMax := by
   unfold seMpfDeduction empMpfAllowable
   split <;> simp only [pos] <;> omega
 
 /-- Part 4 assessable profits of an unincorporated business (`s. 14`, after `s. 16AA` mandatory MPF). -/
-def assessableProfits (p : Salaries.Params) (c : Canon) (i : Nat) (a : Adult) : Int :=
+def assessableProfits (p : Salaries.Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Int :=
   pos a.selfEmployment - seMpfDeduction p c i a
 
 /-- Part 4 schedular unincorporated business Profits Tax charge (`s. 14 (2) (b)`, `Schedule 8A s. 2`: 7.5 % on the first
 $2,000,000, 15 % above; reduced in 2025/26 by up to $3,000 under `s. 100 (2)` and `Schedule 43 item 2`). -/
-def unincorporatedProfitsCharge (p : Salaries.Params) (c : Canon) (i : Nat) (a : Adult) : Option Charge :=
+def unincorporatedProfitsCharge (p : Salaries.Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Option Charge :=
   let grossSe := pos a.selfEmployment
   if grossSe ≤ 0 then none else
   let ded := seMpfDeduction p c i a
@@ -105,7 +105,7 @@ def unincorporatedProfitsCharge (p : Salaries.Params) (c : Canon) (i : Nat) (a :
     (fun _ => taxGross) (credit := cut) (event := s!"adult {i + 1}") (statute := st))
 
 -- provenance: property (master equation well-formedness of unincorporated Profits Tax charges)
-theorem unincorporatedProfitsCharge_wf (p : Salaries.Params) (c : Canon) (i : Nat) (a : Adult) (ch : Charge)
+theorem unincorporatedProfitsCharge_wf (p : Salaries.Params) (c : HouseholdLine) (i : Nat) (a : Adult) (ch : Charge)
     (h : unincorporatedProfitsCharge p c i a = some ch) : ch.WF := by
   dsimp only [unincorporatedProfitsCharge] at h
   by_cases hse : pos a.selfEmployment ≤ 0
@@ -332,10 +332,9 @@ theorem pickBetter_le_right (a b : Decision) : (pickBetter a b).optimalTotal ≤
 
 /-- Evaluate the complete Part 7 Personal Assessment election space on structured household inputs.
 * `married`: spouses not living apart (`c.married`).
-* `twoAdults`: whether `adult 2` exists (`some x2`).
+* `x2?`: whether `adult 2` exists (`some x2`).
 * `kidsAllow`: total child + disabled-child allowance (`s. 31 (3)`: must be claimed by one spouse).
-* `disabledSpouse1`, `disabledSpouse2`: `s. 31A (4) (a)` dependent disabled spouse allowance when married person's allowance applies.
-* `sharedHli`, `sharedDomRent`, `sharedVhis`, `sharedQdap`, `sharedDonations`, `resCap`: household-level Part 4A amounts. -/
+* `disabledSpouse1`, `disabledSpouse2`: `s. 31A (4) (a)` dependent disabled spouse allowance when married person's allowance applies. -/
 def decideStructured (p : Salaries.Params) (married : Bool) (x1 : PersonPA) (x2? : Option PersonPA)
     (kidsAllow disabledSpouse1 disabledSpouse2 : Int) (bookedSchedular : Int) : Decision :=
   let base : Decision :=
@@ -374,9 +373,7 @@ def decideStructured (p : Salaries.Params) (married : Bool) (x1 : PersonPA) (x2?
       --    s. 29 (1) (b) (i) (B) restricts Adult 2 to p.basic even if Adult 1 had zero salaries income!)
       let dSep1 : Decision :=
         if !x1.eligible || !x1.hasAssessableIncome then base else
-        -- If Adult 2 has NO assessable income at all under the Ordinance, Adult 1 gets Married Person's Allowance (s. 29 (1) (b) (i) (A))
         let a1Base := if !x2.hasAssessableIncome then p.married + disabledSpouse2 else p.basic
-        -- Child allowances go to either Adult 1 or Adult 2 (s. 31 (3))
         let pa1_k1 := assessSinglePA p "adult 1 (personal assessment)" x1 (a1Base + kidsAllow)
         let rem2_k1 := separateSalariesDue p x2 (p.basic + x2.ownAllowances) + x2.schedularPropertyDue + x2.schedularProfitsDue
         let pa1_k2 := assessSinglePA p "adult 1 (personal assessment)" x1 a1Base
@@ -492,13 +489,21 @@ theorem decideStructured_single_le_pa (p : Salaries.Params) (married : Bool) (x1
 
 /-! ## Extraction from `CanonGlobal` & Charge Booking (`s. 43 (2), (3)`) -/
 
+/-- Read borrowing interest on let property (`rentalLoanInterest`, or declared alias `inLetPropertyBorrowingInterest`). -/
+def readRentalLoanInterest (j : Json) : Int :=
+  pos (Salaries.jnum2 j "rentalLoanInterest" "inLetPropertyBorrowingInterest")
+
+/-- Read brought-forward Personal Assessment loss (`personalAssessmentLossBroughtForward`, or declared alias `lossBroughtForward`). -/
+def readPaLossBroughtForward (j : Json) : Int :=
+  pos (Salaries.jnum2 j "personalAssessmentLossBroughtForward" "lossBroughtForward")
+
 /-- Household-level rental NAV (`80 %` of `household.rentalIncome`), schedular Property Tax, and rental loan interest
 apportioned between adult 0 and adult 1 (`s. 42 (1) (a)` proviso: explicit `rentalOwnerAdult`, `rentalShareAdult1Bp`, or
 equal joint-owner split). -/
-def householdRentSplit (c : Canon) : (Int × Int × Int) × (Int × Int × Int) :=
+def householdRentSplit (c : HouseholdLine) : (Int × Int × Int) × (Int × Int × Int) :=
   let r := pos c.rentalIncome
   if r ≤ 0 then ((0, 0, 0), (0, 0, 0)) else
-  let hhLoan := pos (Salaries.jnum (Salaries.jget c.raw "rentalLoanInterest"))
+  let hhLoan := readRentalLoanInterest c.raw
   let propTax (rent : Int) : Int := divR .down (1500 * divR .down (8000 * pos rent) BP) BP
   if c.adults.length < 2 then
     let nav := divR .down (8000 * r) BP
@@ -541,7 +546,7 @@ def incomesRentFor (g : CanonGlobal) (idx : Nat) : Int × Int × Int :=
     if inc.kind == .rent && !inc.foreign && inc.person == idx then
       let netRent := Capital.rentAfterRates g k inc.amount
       let nav := divR .down (8000 * netRent) BP
-      let rInt := pos (Salaries.jnum (Salaries.jget (Capital.rentRaw g k) "rentalLoanInterest"))
+      let rInt := readRentalLoanInterest (Capital.rentRaw g k)
       let tax := divR .down (1200 * netRent) BP
       (accNav + nav, accInt + min nav rInt, accTax + tax)
     else (accNav, accInt, accTax)) (0, 0, 0)
@@ -565,8 +570,8 @@ def extractPersons (p : Salaries.Params) (g : CanonGlobal) : PersonPA × Option 
     let prof := assessableProfits p c idx a
     let profTax := match unincorporatedProfitsCharge p c idx a with | some ch => ch.due | none => 0
     let curLoss := if a.selfEmployment < 0 then -a.selfEmployment else 0
-    let bfw := pos (Salaries.jnum (Salaries.jget (Salaries.adultRaw c idx) "personalAssessmentLossBroughtForward"))
-    let ownRentInt := pos (Salaries.jnum (Salaries.jget (Salaries.adultRaw c idx) "rentalLoanInterest"))
+    let bfw := readPaLossBroughtForward (Salaries.adultRaw c idx)
+    let ownRentInt := readRentalLoanInterest (Salaries.adultRaw c idx)
     let totNav := rNav
     let totRentInt := min totNav (rInt + ownRentInt)
     let empMpf := empMpfAllowable p c idx a
@@ -604,7 +609,7 @@ def extractPersons (p : Salaries.Params) (g : CanonGlobal) : PersonPA × Option 
     (p1, some p2)
 
 /-- True when separated-spouse or missing-spouse scope exclusions prevent pricing Personal Assessment. -/
-def paScopeExcluded (c : Canon) : Bool :=
+def paScopeExcluded (c : HouseholdLine) : Bool :=
   (c.married && c.adults.length < 2) ||
   (c.married && c.adults.zipIdx.any (fun (_, i) =>
     Salaries.jflag (Salaries.adultRaw c i) "livedApartFromSpouseThroughoutYear" == some true)) ||
@@ -718,7 +723,7 @@ def p25PreBudget : Salaries.Params := { Salaries.p25 with cutBp := 0, cutMax := 
 
 -- Page 7 (Before Budget Proposals, 2025/26 without s. 100 reduction):
 -- Joint PA: total income 611,000, reduced 551,000, NCI 212,000, tax 18,040, apportioned 12,147 / 5,893 (> 17,440 schedular!)
--- provenance: official-example (IRD example2627.pdf Example 5 p. 7)
+-- provenance: official-example (IRD example2627.pdf Example 5 p. 7: joint PA before budget proposals)
 #guard (assessJointPA p25PreBudget "joint" mrChan25 mrsChan25 0 0 Salaries.p25.married).totalIncome == 611000
 #guard (assessJointPA p25PreBudget "joint" mrChan25 mrsChan25 0 0 Salaries.p25.married).reducedTotalIncome == 551000
 #guard (assessJointPA p25PreBudget "joint" mrChan25 mrsChan25 0 0 Salaries.p25.married).nci == 212000
@@ -726,7 +731,7 @@ def p25PreBudget : Salaries.Params := { Salaries.p25 with cutBp := 0, cutMax := 
 #guard (assessJointPA p25PreBudget "joint" mrChan25 mrsChan25 0 0 Salaries.p25.married).spouse1Due == 12147
 #guard (assessJointPA p25PreBudget "joint" mrChan25 mrsChan25 0 0 Salaries.p25.married).spouse2Due == 5893
 -- Page 8 (Before Budget Proposals, Separate PA): Mr. Chan 10,960 + Mrs. Chan 960 = 11,920 (< 17,440 schedular, < 18,040 joint PA)
--- provenance: official-example (IRD example2627.pdf Example 5 pp. 8-9)
+-- provenance: official-example (IRD example2627.pdf Example 5 pp. 8-9: separate PA election before budget proposals)
 #guard (assessSinglePA p25PreBudget "mr" mrChan25 Salaries.p25.basic).nci == 164000
 #guard (assessSinglePA p25PreBudget "mr" mrChan25 Salaries.p25.basic).due == 10960
 #guard (decideStructured p25PreBudget true mrChan25 (some mrsChan25) 0 0 0 17440).mode == .marriedSepPA1
@@ -736,7 +741,7 @@ def p25PreBudget : Salaries.Params := { Salaries.p25 with cutBp := 0, cutMax := 
 -- Schedular = 0 + 0 + 14,400 = 14,400.
 -- Joint PA = 18,040 - 3,000 = 15,040 (apportioned 10,127 / 4,913; disadvantageous vs 14,400!).
 -- Separate PA = Mr. Chan (10,960 - 3,000 = 7,960) + Mrs. Chan 0 = 7,960!
--- provenance: official-example (IRD example2627.pdf Example 5 pp. 8-9)
+-- provenance: official-example (IRD example2627.pdf Example 5 pp. 8-9: 2025/26 after Sch. 43 $3,000 reduction)
 #guard (assessJointPA Salaries.p25 "joint" mrChan25 mrsChan25 0 0 Salaries.p25.married).due == 15040
 #guard (assessJointPA Salaries.p25 "joint" mrChan25 mrsChan25 0 0 Salaries.p25.married).spouse1Due == 10127
 #guard (assessJointPA Salaries.p25 "joint" mrChan25 mrsChan25 0 0 Salaries.p25.married).spouse2Due == 4913
@@ -747,6 +752,7 @@ def p25PreBudget : Salaries.Params := { Salaries.p25 with cutBp := 0, cutMax := 
 -- Schedular = 950 (Mr. Chan Salaries) + 14,400 (Property) + 700 (Mrs. Chan Salaries) = 16,050;
 -- Joint PA = 12,990; Separate PA = 8,350 (Mr. Chan PA) + 700 (Mrs. Chan Salaries) = 9,050!
 def mrChan26 : PersonPA := { mrChan25 with ownAllowances := 82500 }
+-- provenance: official-example (IRD example2627.pdf Example 5 p. 9: 2026/27 allowances without Sch. 43 reduction)
 #guard (assessJointPA Y2026.p26 "joint" mrChan26 mrsChan25 0 0 Y2026.p26.married).due == 12990
 #guard (decideStructured Y2026.p26 true mrChan26 (some mrsChan25) 0 0 0 16050).mode == .marriedSepPA1
 #guard (decideStructured Y2026.p26 true mrChan26 (some mrsChan25) 0 0 0 16050).optimalTotal == 9050
@@ -757,13 +763,14 @@ def mrChan26 : PersonPA := { mrChan25 with ownAllowances := 82500 }
 --    PA 2026/27: 285,000 - 145,000 = 140,000 -> 4,000 + 40,000 * 10 % = 8,000 (< 21,375, elected!).
 def gSole300 : CanonGlobal :=
   CanonGlobal.ofCanon { id := "sp", adults := [{ age := 40, selfEmployment := 300000 }] }
+-- provenance: statute (IRO ss. 14 (2) (b), 16AA, Sch. 3B, Sch. 8A, s. 100 (2)/(4), Part 7 ss. 41-43: sole proprietor $300,000 less $15,000 mandatory MPF = $285,000)
 #guard (unincorporatedProfitsCharge Y2026.p26 gSole300.household 0 { age := 40, selfEmployment := 300000 }).map (·.due) == some 21375
 #guard (unincorporatedProfitsCharge Salaries.p25 gSole300.household 0 { age := 40, selfEmployment := 300000 }).map (·.due) == some 18375
 #guard (decideForGlobal Y2026.p26 gSole300 21375).optimalTotal == 8000
 #guard (decideForGlobal Salaries.p25 gSole300 18375).optimalTotal == 6420
 
 -- IRD example2627.pdf Example 3 (Mr. & Mrs. Wong: joint wages 920,000, VHIS 8,000, domestic rents 120,000, newborn age 0 in 2025/26 -> age 1 in 2026/27, 1 parent 60+ residing & 1 parent 55-59 residing):
-def hIrdEx3_25 : Canon :=
+def hIrdEx3_25 : HouseholdLine :=
   { id := "ex3", married := true, adults := [{ age := 66, wages := 600000 }, { age := 66, wages := 320000 }],
     children := [{ age := 0 }],
     raw := Json.mkObj [
@@ -772,13 +779,13 @@ def hIrdEx3_25 : Canon :=
       ("adults", Json.arr #[
         Json.mkObj [("dependentParents60Residing", toJson (1 : Nat)), ("dependentParents55To59Residing", toJson (1 : Nat))],
         Json.mkObj []])] }
-def hIrdEx3_26 : Canon := { hIrdEx3_25 with children := [{ age := 1 }] }
+def hIrdEx3_26 : HouseholdLine := { hIrdEx3_25 with children := [{ age := 1 }] }
 -- provenance: official-example (IRD example2627.pdf Example 3 pp. 3-4)
 #guard (Salaries.compute Salaries.p25 hIrdEx3_25).total == 2800
 #guard (Salaries.compute Y2026.p26 hIrdEx3_26).total == 1420
 
 -- IRD example2627.pdf Example 4 (Mr. Ho: married, housewife spouse, wages 5,300,000, homeLoanInterest 100,000, elderlyCareExpenses 110,000 -> capped at 100,000 in 2025/26 and 110,000 in 2026/27):
-def hIrdEx4 : Canon :=
+def hIrdEx4 : HouseholdLine :=
   { id := "ex4", married := true, adults := [{ age := 66, wages := 5300000 }, { age := 66 }],
     raw := Json.mkObj [
       ("homeLoanInterest", toJson (100000 : Int)),
@@ -794,6 +801,7 @@ def hIrdEx4 : Canon :=
 def gSole6M : CanonGlobal :=
   CanonGlobal.ofCanon { id := "sp6m", adults := [{ age := 66, selfEmployment := 6000000 }],
                         raw := Json.mkObj [("homeLoanInterest", toJson (100000 : Int))] }
+-- provenance: statute (IRO s. 14 (2) (b), Sch. 8A vs s. 43 (1A) Sch. 1 (a): $750,000 schedular Profits Tax beats $894,000 two-tiered standard-rate PA)
 #guard (unincorporatedProfitsCharge Y2026.p26 gSole6M.household 0 { age := 66, selfEmployment := 6000000 }).map (·.due) == some 750000
 #guard (decideForGlobal Y2026.p26 gSole6M 750000).mode == .schedular
 #guard (decideForGlobal Y2026.p26 gSole6M 750000).optimalTotal == 750000
@@ -804,6 +812,7 @@ def gSole6M : CanonGlobal :=
 def gLandlord : CanonGlobal :=
   CanonGlobal.ofCanon { id := "ll", adults := [{ age := 66 }], rentalIncome := 300000,
                         raw := Json.mkObj [("rentalLoanInterest", toJson (100000 : Int))] }
+-- provenance: statute (IRO s. 42 (1) proviso, s. 42A (1), s. 43 (2)-(3): NAV $240,000 less $100,000 let-property interest = $140,000 below $145,000 basic allowance; $36,000 Property Tax refunded)
 #guard (decideForGlobal Y2026.p26 gLandlord 36000).mode == .singlePA
 #guard (decideForGlobal Y2026.p26 gLandlord 36000).optimalTotal == 0
 #guard (chargesFromDecision Y2026.p26 (decideForGlobal Y2026.p26 gLandlord 36000)).map (·.due) == [-36000]
@@ -812,7 +821,8 @@ def gLandlord : CanonGlobal :=
 --    Schedular Salaries Tax on 500,000 - 145,000 = 355,000 -> 42,350.
 --    Personal Assessment offsets the $200,000 Part 4 loss: 500,000 - 200,000 - 145,000 = 155,000 -> $9,700!
 def gLoss : CanonGlobal :=
-  CanonGlobal.ofCanon { id := "loss", adults := [{ age := 66, wages := 500000, selfEmployment := -200,000 }] }
+  CanonGlobal.ofCanon { id := "loss", adults := [{ age := 66, wages := 500000, selfEmployment := -200000 }] }
+-- provenance: statute (IRO s. 42 (2) (b), Sch. 2, Sch. 4 2026/27: $200,000 Part 4 loss offsets $500,000 employment income under PA to NCI $155,000 -> $9,700)
 #guard (decideForGlobal Y2026.p26 gLoss 42350).mode == .singlePA
 #guard (decideForGlobal Y2026.p26 gLoss 42350).optimalTotal == 9700
 
@@ -821,6 +831,7 @@ def gLoss : CanonGlobal :=
 --    Schedular total = $0; PA total = 6,800 - 3,000 = $3,800 -> PA rejected, stays at $0!
 def gDualCut25 : CanonGlobal :=
   CanonGlobal.ofCanon { id := "cut25", adults := [{ age := 66, wages := 220000, selfEmployment := 40000 }] }
+-- provenance: statute (IRO s. 100 (1), (2), (4), Sch. 43 2025/26: separate Salaries + Profits reductions of $2,320 + $3,000 yield $0 schedular tax vs $3,800 under single-cap PA)
 #guard (decideForGlobal Salaries.p25 gDualCut25 0).mode == .schedular
 #guard (decideForGlobal Salaries.p25 gDualCut25 0).optimalTotal == 0
 

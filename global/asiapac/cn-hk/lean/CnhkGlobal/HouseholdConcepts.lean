@@ -68,26 +68,31 @@ def Heads.sel : Heads → Charge → Bool
   | .ssc, c => c.oecd == .sscEmployee || c.oecd == .sscEmployer || c.oecd == .sscSelf || c.oecd == .payroll
 
 inductive Act where
-  | add (field : String) (heads : Heads)
+  | add (field : TaxKernel.InputKey) (heads : Heads)
   | deduct
   | flat (name : String) (rateBp : Int)
   | scale (name : String) (bands : List (Int × Int)) (multBp : Int)
-  | spread (field : String) (n : Int)
+  | spread (field : TaxKernel.InputKey) (n : Int)
   | credit (name : String) (rateBp : Int) (cap : Int) (refundable : Bool)
-  | own (field : String)
+  | own (field : TaxKernel.InputKey)
   /-- the child's own return, income tax only -/
-  | ownPit (field : String)
-  | alias (key : String)
+  | ownPit (field : TaxKernel.InputKey)
+  | alias (key : TaxKernel.InputKey)
   /-- a separate levy at a flat rate under heading `o`, borne by `bearer` -/
   | levy (o : Oecd) (bearer : Bearer) (level : Level) (name : String) (rateBp : Int)
   /-- subtract the part from adult 1's `field` (an expense of the parent's business), headings `heads` -/
-  | sub (field : String) (heads : Heads)
+  | sub (field : TaxKernel.InputKey) (heads : Heads)
   /-- taxed separately at the person's average income-tax rate on the year's other income -/
   | average (name : String)
   deriving Inhabited
 
+/-- L058/L057 (reviewer D4 2026-12-12): a rule's `key` and an act's `field` / `key` are declared input keys (`TaxKernel.K`),
+not Strings: a misspelt or undeclared name no longer compiles. Where the JSON name is needed it is `InputKey.name`, read
+through this coercion. -/
+local instance : Coe TaxKernel.InputKey String := ⟨TaxKernel.InputKey.name⟩
+
 structure Rule where
-  key : String
+  key : TaxKernel.InputKey
   who : Who
   name : String
   statute : String
@@ -96,7 +101,7 @@ structure Rule where
   acts : List Act
 
 structure DispRule where
-  key : String
+  key : TaxKernel.InputKey
   name : String
   statute : String
   /-- the disposal as the statute reads it (`none`: no disposal for the tax) and an amount added to `charitable` -/
@@ -275,7 +280,7 @@ def wrap (rs : List Rule) (ds : List DispRule) (m : GlobalModel) : GlobalModel :
 /-- The model of each year with its year's rules (2025 rules before 2026). -/
 def wrapDated (r25 r26 : List Rule) (d25 d26 : List DispRule) (d : DatedModel) : DatedModel :=
   { base := wrap r25 d25 d.base,
-    years := d.years.map (fun m => if (m.year.toNat?.getD 2026) ≥ 2026 then wrap r26 d26 m else wrap r25 d25 m) }
+    years := d.years.map (fun m => if (m.year) ≥ 2026 then wrap r26 d26 m else wrap r25 d25 m) }
 
 /-! ## Common disposal rewrites (parameters per country below) -/
 
@@ -321,27 +326,37 @@ open TaxKernel TaxKernel.Global Lean
 /-! ## Hong Kong SAR (Inland Revenue Ordinance, Cap. 112; elegislation.gov.hk) -/
 
 def hkRules (newbornAge : Int) : List Rule := [
-  { key := "employerHousingValue", who := .adult, name := "Rental value of a place of residence provided by the employer",
+  { key := TaxKernel.K.«employerHousingValue», who := .adult, name := "Rental value of a place of residence provided by the employer",
     statute := "IRO s. 9 (1) (b), (2) (rental value: 10 % of the income from the employment for a house or flat)",
-    taxable := fun a _ => bp (TaxKernel.K.«wages».int a) 1000, acts := [.add "wages" .pit] },
-  { key := "homeLoanInterest", who := .household, name := "Home loan interest deduction",
+    taxable := fun a _ => bp (TaxKernel.K.«wages».int a) 1000, acts := [.add TaxKernel.K.«wages» .pit] },
+  { key := TaxKernel.K.«homeLoanInterest», who := .household, name := "Home loan interest deduction",
     statute := "IRO s. 26E, Sch. 3D (interest on a loan to acquire the dwelling used as the place of residence, up to HK$100,000 a year; HK$120,000 from 2024/25 for a taxpayer residing with a child born on or after 25 October 2023; priced directly in Salaries and PersonalAssessment under Part 4A so mandatory MPF, s. 26C 35 % cap and Part 4 isolation hold)",
     taxable := fun h _ => min (TaxKernel.K.«homeLoanInterest».int h)
       (if ((TaxKernel.K.«children».arr h).toList).any (fun c => TaxKernel.K.«age».int c ≤ newbornAge) then 120000 else 100000), acts := [] },
-  { key := "employerPensionContribution", who := .adult, name := "Employer MPF contributions",
+  { key := TaxKernel.K.«employerPensionContribution», who := .adult, name := "Employer MPF contributions",
     statute := "IRO s. 9 (1) (a) (iv) (employer discharges its primary contribution liability to a recognised retirement scheme; s. 8 (2) (cc) concerns withdrawal benefits)",
     taxable := fun a _ => TaxKernel.K.«employerPensionContribution».int a, acts := [] },
-  { key := "employeeShareBenefit", who := .adult, name := "Gain on the exercise of a share option",
+  { key := TaxKernel.K.«employeeShareBenefit», who := .adult, name := "Gain on the exercise of a share option",
     statute := "IRO s. 9 (1) (d) (gains from the exercise of a right to acquire shares obtained as an employee are income from employment)",
-    taxable := fun a _ => TaxKernel.K.«employeeShareBenefit».int a, acts := [.add "wages" .pit] },
-  { key := "childEarnings", who := .child, name := "The child's own salaries tax",
+    taxable := fun a _ => TaxKernel.K.«employeeShareBenefit».int a, acts := [.add TaxKernel.K.«wages» .pit] },
+  { key := TaxKernel.K.«childEarnings», who := .child, name := "The child's own salaries tax",
     statute := "IRO s. 8 (1)",
-    taxable := fun c _ => TaxKernel.K.«childEarnings».int c, acts := [.own "wages"] } ]
+    taxable := fun c _ => TaxKernel.K.«childEarnings».int c, acts := [.own TaxKernel.K.«wages»] } ]
 
 def rules25 : List Rule := hkRules 2
 def rules26 : List Rule := hkRules 3
 def disp25 : List DispRule := []
 def disp26 : List DispRule := []
+
+-- O3C literal pins: begin
+-- provenance: statute (IRO s. 9 (2): rental value 10 % of employment income; s. 26E: HLI cap 100,000, 120,000 when residing with a newborn child)
+-- wages 380,005 * 10 % = 38,000.5 -> 38,000; HLI 150,000 capped at 120,000 (child aged 3 = newbornAge of rules26) or 100,000 (child aged 4)
+def o3cRule (i : Nat) (h : Json) : Int := match rules26[i]? with | some r => r.taxable h Json.null | none => -1
+-- provenance: regression (expected values are the model's own output; not evidence of legal correctness)
+#guard o3cRule 0 (Json.mkObj [("wages", toJson (380005 : Int))]) == 38000
+#guard o3cRule 1 (Json.mkObj [("homeLoanInterest", toJson (150000 : Int)), ("children", Json.arr #[Json.mkObj [("age", toJson (3 : Int))]])]) == 120000
+#guard o3cRule 1 (Json.mkObj [("homeLoanInterest", toJson (150000 : Int)), ("children", Json.arr #[Json.mkObj [("age", toJson (4 : Int))]])]) == 100000
+-- O3C literal pins: end
 
 end CnhkGlobal.HouseholdConcepts
 
@@ -368,9 +383,10 @@ example : CnhkGlobal.HouseholdConcepts.bandTax [(0, 1000), (10000, 2000)] 25000 
 example : CnhkGlobal.HouseholdConcepts.bandTax [(0, 1000), (10000, 2000)] 8000 = 800 := by decide
 -- provenance: property (independent expected value: a zero-rate first band up to 10,000, then 20 % of 5,000 = 1,000)
 example : CnhkGlobal.HouseholdConcepts.bandTax [(0, 0), (10000, 2000)] 15000 = 1000 := by decide
--- provenance: property (IRO ss. 12B, 42 (2) (a): Part 3/4A deduction routing leaves standalone Part 4 selfEmployment untouched)
+-- provenance: property (IRO ss. 12B, 26B (1), 42 (2) (a): Part 3/4A deduction routing leaves standalone Part 4 selfEmployment untouched)
 example : TaxKernel.K.«selfEmployment».int
     (CnhkGlobal.HouseholdConcepts.deductFrom (Lean.Json.mkObj [("wages", Lean.toJson (0 : Int)), ("selfEmployment", Lean.toJson (500000 : Int)), ("pension", Lean.toJson (40000 : Int))]) 100000) = 500000 := by decide
+-- provenance: property (IRO ss. 8 (1), 12B: Part 3/4A deduction routing deducts from wages first and spills remainder into pension)
 example : TaxKernel.K.«pension».int
     (CnhkGlobal.HouseholdConcepts.deductFrom (Lean.Json.mkObj [("wages", Lean.toJson (30000 : Int)), ("selfEmployment", Lean.toJson (500000 : Int)), ("pension", Lean.toJson (90000 : Int))]) 100000) = 20000 := by decide
 -- B1 helper tests: end

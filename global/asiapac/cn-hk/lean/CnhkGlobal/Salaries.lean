@@ -146,25 +146,25 @@ def jnum (j : Json) : Int := match j with | .num n => numToInt n | _ => 0
 def jstr (j : Json) : String := match j with | .str s => s | _ => ""
 
 /-- The line's own record of child `i` (for `"student"` and `"disabled"`). -/
-def childRaw (c : Canon) (i : Nat) : Json :=
+def childRaw (c : HouseholdLine) (i : Nat) : Json :=
   match jget c.raw "children" with
   | .arr a => (a[i]?).getD Json.null
   | _ => Json.null
 
 /-- s. 31 (1) (a)-(c). -/
-def childEligible (c : Canon) (i : Nat) (age : Nat) : Bool :=
+def childEligible (c : HouseholdLine) (i : Nat) (age : Nat) : Bool :=
   age < 18 || (age < 25 && jflag (childRaw c i) "student" == some true) || jflag (childRaw c i) "disabled" == some true
 
 /-- A child of 18 or over whose education or disability the line does not give. -/
-def childUnknown (c : Canon) (i : Nat) (age : Nat) : Bool :=
+def childUnknown (c : HouseholdLine) (i : Nat) (age : Nat) : Bool :=
   age ≥ 18 && !childEligible c i age && (jflag (childRaw c i) "disabled").isNone
     && (age ≥ 25 || (jflag (childRaw c i) "student").isNone)
 
-def eligibleAges (c : Canon) : List Nat :=
+def eligibleAges (c : HouseholdLine) : List Nat :=
   (c.children.zipIdx.filter fun (ch, i) => childEligible c i ch.age).map (·.1.age)
 
 /-- s. 31 (1), (1A), (1B), (5): nine children at most in each item. -/
-def childAllowance (p : Params) (c : Canon) : Int :=
+def childAllowance (p : Params) (c : HouseholdLine) : Int :=
   let a := eligibleAges c
   let n (k : Nat) : Int := Int.ofNat (min k p.childMax)
   n a.length * p.child + n (a.filter (· == 0)).length * p.childBirth + n (a.filter (· == 1)).length * p.childNext
@@ -174,7 +174,7 @@ in both held year versions: "sole or predominant care", not merely monetary main
 The factual care enum records role and period; caregiverAdult is the zero-based adult index.
 Only whole-year care is computed here. Part-year entitlements and Commissioner apportionment
 are not inferred. s. 32 (2) (a) excludes a married-not-apart period at any time in the year. -/
-def adultRaw (c : Canon) (i : Nat) : Json :=
+def adultRaw (c : HouseholdLine) (i : Nat) : Json :=
   match jget c.raw "adults" with
   | .arr a => (a[i]?).getD Json.null
   | _ => Json.null
@@ -183,7 +183,7 @@ def adultRaw (c : Canon) (i : Nat) : Json :=
 actual mandatory employee payments in the assessment year, excluding Part 4 overlap.
 GovHK: "2020/21 onwards" / "Maximum deduction ($)" / "18,000", both year keys.
 The record classifies actual employee mandatory MPF payments, not voluntary or ROR deposits. -/
-def actualMpfEmployeePayments (p : Params) (c : Canon) (i : Nat) : Option (Int × Int) :=
+def actualMpfEmployeePayments (p : Params) (c : HouseholdLine) (i : Nat) : Option (Int × Int) :=
   let r := jget (adultRaw c i) "mandatoryMpfEmployeePayments"
   match (jget r "amountPaid").getNat?, (jget r "amountOfThosePaymentsAllowableUnderPart4").getNat? with
   | .ok paid, .ok overlap =>
@@ -198,7 +198,7 @@ IRD PAM61(e), August 2026: "Mandatory Contributions to Recognized Retirement Sch
 The supplied hypothetical value is a separately established annual employee payment
 liability, not a tax deduction or a calculation from annual wages. This subset requires
 actual MPF payments known zero, actual Part 4 overlap zero, and no generic TVC aggregate. -/
-def recognisedRetirementEmployeeDeduction (p : Params) (c : Canon) (i : Nat) : Option Int :=
+def recognisedRetirementEmployeeDeduction (p : Params) (c : HouseholdLine) (i : Nat) : Option Int :=
   let r := jget (adultRaw c i) "recognisedOccupationalRetirementEmployeePayments"
   match (jget r "amountPaid").getNat?,
       (jget r "hypotheticalMandatoryEmployeePaymentsIfMpf").getNat?,
@@ -210,7 +210,7 @@ def recognisedRetirementEmployeeDeduction (p : Params) (c : Canon) (i : Nat) : O
         some (min (Int.ofNat paid) (min (Int.ofNat hypothetical) p.mpfMax)) else none
   | _, _, _ => none
 
-def employeeRetirementDeductionBase (p : Params) (c : Canon) (i : Nat) (a : Adult) : Int :=
+def employeeRetirementDeductionBase (p : Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Int :=
   match recognisedRetirementEmployeeDeduction p c i with
   | some deduction => deduction
   | none =>
@@ -218,7 +218,7 @@ def employeeRetirementDeductionBase (p : Params) (c : Canon) (i : Nat) (a : Adul
       | some (paid, overlap) => paid - overlap
       | none => mpfMandatory a.age a.wages
 
-def mpfEmployeeAmountPaid (p : Params) (c : Canon) (i : Nat) (a : Adult) : Int :=
+def mpfEmployeeAmountPaid (p : Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Int :=
   match actualMpfEmployeePayments p c i with
   | some (paid, _) => paid
   | none => mpfMandatory a.age a.wages
@@ -226,36 +226,36 @@ def mpfEmployeeAmountPaid (p : Params) (c : Canon) (i : Nat) (a : Adult) : Int :
 /-- IRO s. 28A; official GovHK allowances (22 May 2026): eligibility under the
 Government's Disability Allowance Scheme in the assessment year, not benefit receipt or
 physical disability alone. This fact represents the full statutory Scheme conditions. -/
-def personalDisabilityAllowance (p : Params) (c : Canon) (adult : Nat) : Int :=
+def personalDisabilityAllowance (p : Params) (c : HouseholdLine) (adult : Nat) : Int :=
   if jflag (adultRaw c adult) "governmentDisabilityAllowanceEligible" == some true then p.personalDisability else 0
 
 /-- IRO s. 31A (1), (3), (4) (d); child disability allowance follows the child
 allowance recipient. Actual Scheme eligibility, not the child's physical-disability flag.
 More than nine eligible children require an explicit child-allowance selection, not inferred. -/
-def childDisabilityUnpriced (p : Params) (c : Canon) : Bool :=
+def childDisabilityUnpriced (p : Params) (c : HouseholdLine) : Bool :=
   (eligibleAges c).length > p.childMax || (!c.married && c.adults.length > 1) ||
     (c.married && c.adults.zipIdx.any (fun (_, i) => jflag (adultRaw c i) "livedApartFromSpouseThroughoutYear" == some true))
 
-def disabledChildAllowance (p : Params) (c : Canon) : Int :=
+def disabledChildAllowance (p : Params) (c : HouseholdLine) : Int :=
   if childDisabilityUnpriced p c then 0
   else Int.ofNat ((c.children.zipIdx.filter fun (ch, i) => childEligible c i ch.age &&
       jflag (childRaw c i) "governmentDisabilityAllowanceEligible" == some true).length) * p.disabledDependant
 
-def careAdult (c : Canon) (i : Nat) : Option Nat :=
+def careAdult (c : HouseholdLine) (i : Nat) : Option Nat :=
   match jget (childRaw c i) "caregiverAdult" with
   | .num n => let v := numToInt n
               if Json.num n == toJson v && v ≥ 0 && v < Int.ofNat c.adults.length then some v.toNat else none
   | _ => none
 
-def fullYearCare (c : Canon) (i : Nat) : Bool :=
+def fullYearCare (c : HouseholdLine) (i : Nat) : Bool :=
   ["soleThroughoutYear", "predominantThroughoutYear"].contains (jstr (jget (childRaw c i) "care"))
 
-def singleParentAllowance (p : Params) (c : Canon) (adult : Nat) : Int :=
+def singleParentAllowance (p : Params) (c : HouseholdLine) (adult : Nat) : Int :=
   if c.married || jflag (adultRaw c adult) "marriedNotApartDuringYear" == some true then 0
   else if c.children.zipIdx.any (fun (ch, i) => childEligible c i ch.age &&
       fullYearCare c i && careAdult c i == some adult) then p.singleParent else 0
 
-def careUnpriced (c : Canon) (i : Nat) : Bool :=
+def careUnpriced (c : HouseholdLine) (i : Nat) : Bool :=
   let role := jstr (jget (childRaw c i) "care")
   if ["maintenanceOnly", "none"].contains role then false
   else !fullYearCare c i || (careAdult c i).isNone
@@ -268,7 +268,7 @@ def income (a : Adult) : Int := pos a.wages + pos a.pension
 is not assessable to tax". The actual approved-trustee release ground and already
 included mandatory-benefit component must be supplied. This living-person subset
 does not route death/estate receipts or exempt voluntary benefits or ordinary pensions. -/
-def mandatoryMpfBenefitExclusion (p : Params) (c : Canon) (i : Nat) (a : Adult) : Option Int :=
+def mandatoryMpfBenefitExclusion (p : Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Option Int :=
   let r := jget (adultRaw c i) "mpfMandatoryAccruedBenefitReceipt"
   match (jget r "amountReceived").getNat?, (jget r "amountIncludedInPension").getNat? with
   | .ok received, .ok included =>
@@ -279,7 +279,7 @@ def mandatoryMpfBenefitExclusion (p : Params) (c : Canon) (i : Nat) (a : Adult) 
         some (Int.ofNat included) else none
   | _, _ => none
 
-def assessableIncome (p : Params) (c : Canon) (i : Nat) (a : Adult) : Int :=
+def assessableIncome (p : Params) (c : HouseholdLine) (i : Nat) (a : Adult) : Int :=
   income a - (mandatoryMpfBenefitExclusion p c i a).getD 0
 
 /-- A household amount split between the adults with assessable income. -/
@@ -292,22 +292,30 @@ def ownDed (p : Params) (inc mpf tvc gift : Int) : Int :=
 
 def total (xs : List Assessed) : Int := isum (xs.map (·.due))
 
+/-- L057 (reviewer D5 2026-12-12): salaries tax assessment of a couple: one person, joint, or separate (IRO s. 10). -/
+inductive HkAssessment where
+  | single | joint | separate
+  deriving Repr, Inhabited, DecidableEq
+def HkAssessment.label : HkAssessment → String
+  | .single => "single" | .joint => "joint" | .separate => "separate"
+
 structure Result where
-  mode : String
+  /-- L057 (reviewer D5 2026-12-12): the assessment chosen (was its label as a String) -/
+  mode : HkAssessment
   childTo : String
   items : List Assessed
 
 /-- IRO s. 29 (1) (b) (i) (B); official GovHK and IRD DIPN18 para. 45:
 the zero-salaries-income spouse must not have elected separate personal assessment.
 This flag records the actual statutory election, not general allowance confirmation. -/
-def zeroIncomeSpouseAllowance (p : Params) (c : Canon) (spouse : Nat) : Int :=
+def zeroIncomeSpouseAllowance (p : Params) (c : HouseholdLine) (spouse : Nat) : Int :=
   if jflag (adultRaw c spouse) "personalAssessmentElectedSeparately" == some true then p.basic else p.married
 
 /-- IRO s. 31A (4) (a); official GovHK and IRD DIPN18 para. 62:
 dependent spouse allowance is additional to an established married person's allowance.
 Only a cohabiting two-spouse, zero-salaries-income dependent case is computed here;
 joint nominated-spouse or separated-spouse support cases remain unpriced. -/
-def disabledSpouseAllowance (p : Params) (c : Canon) (spouse : Nat) : Int :=
+def disabledSpouseAllowance (p : Params) (c : HouseholdLine) (spouse : Nat) : Int :=
   if !c.married || c.adults.length != 2 then 0
   else if assessableIncome p c spouse ((c.adults[spouse]?).getD {}) > 0 then 0
   else if jflag (adultRaw c spouse) "governmentDisabilityAllowanceEligible" != some true then 0
@@ -316,7 +324,7 @@ def disabledSpouseAllowance (p : Params) (c : Canon) (spouse : Nat) : Int :=
   else p.disabledDependant
 
 /-- The taxpayer's factual sibling records, not inferred from household children. -/
-def siblingsRaw (c : Canon) : List Json :=
+def siblingsRaw (c : HouseholdLine) : List Json :=
   match jget c.raw "dependentSiblings" with | .arr a => a.toList | _ => []
 
 /-- Actual eligible-person count, including the taxpayer; 0/absent does not establish one. -/
@@ -343,7 +351,7 @@ def siblingRelationship (r : Json) : Bool :=
 
 /-- IRO ss. 30B and 33: qualifying care episode and a unique, allocated sibling.
 Spouse relationships/other households/unresolved claimant situations remain unpriced. -/
-def siblingEligible (c : Canon) (r : Json) : Bool :=
+def siblingEligible (c : HouseholdLine) (r : Json) : Bool :=
   let key := jstr (jget r "personKey")
   let ageOk := match (jget r "ageAtCare").getNat? with
     | .ok age => age < 18 || (age < 25 && jflag r "fullTimeEducationAtCare" == some true) ||
@@ -359,11 +367,11 @@ def siblingEligible (c : Canon) (r : Json) : Bool :=
     ["sole", "predominant"].contains (jstr (jget r "care")) &&
     jflag r "unmarriedAtCare" == some true && ageOk && siblingAllocation r
 
-def siblingAllowance (p : Params) (c : Canon) : Int :=
+def siblingAllowance (p : Params) (c : HouseholdLine) : Int :=
   Int.ofNat ((siblingsRaw c).filter (siblingEligible c)).length * p.sibling
 
 /-- IRO ss. 31A (1), (4) (e), 33 (2): separate actual DDA allocation and Scheme status. -/
-def disabledSiblingAllowance (p : Params) (c : Canon) : Int :=
+def disabledSiblingAllowance (p : Params) (c : HouseholdLine) : Int :=
   let eligible (r : Json) : Bool :=
     let a := jget r "disabledAllocation"
     -- ss. 31A (2), 33 (2): a competing-claim finding cannot waive child apportionment.
@@ -381,7 +389,7 @@ def disabledSiblingAllowance (p : Params) (c : Canon) : Int :=
   Int.ofNat ((siblingsRaw c).filter eligible).length * p.disabledDependant
 
 /-- Actual taxpayer parent/grandparent facts; no relation inferred from household adults. -/
-def ascendantsRaw (c : Canon) : List Json :=
+def ascendantsRaw (c : HouseholdLine) : List Json :=
   match jget c.raw "dependentAscendants" with | .arr a => a.toList | _ => []
 
 /-- IRO ss. 2 (1), 27 (3): actual taxpayer and parent adoption for each grandparent link. -/
@@ -401,7 +409,7 @@ def ascendantCategory (r : Json) : String :=
   else if ["naturalGrandparent", "stepGrandparent"].contains rel || grandparentAdoptionRelationship r then "grandparent" else ""
 
 /-- IRO s. 26D (5) (a), (c), (e), (f): selected sole-person care payments to a Cap. 459 or 613 licensed HK home, Cap. 613 certificate-covered home, or supplied Cap. 459 s. 3 (a), (b) public or sole-medical-use home, or licensed or certificate-covered qualifying treatment or completed-treatment rehabilitation centre. -/
-def elderlyCareDeductionFor (p : Params) (c : Canon) (r : Json) : Int :=
+def elderlyCareDeductionFor (p : Params) (c : HouseholdLine) (r : Json) : Int :=
   let e := jget r "elderlyResidentialCare"
   let a := jget e "allocation"
   let key := jstr (jget r "personKey")
@@ -466,7 +474,7 @@ def elderlyCareDeductionFor (p : Params) (c : Canon) (r : Json) : Int :=
     | .ok paid, .ok reimbursed => min (pos (Int.ofNat paid - Int.ofNat reimbursed)) p.elderlyCareMax
     | _, _ => 0
 
-def elderlyCareDeduction (p : Params) (c : Canon) : Int :=
+def elderlyCareDeduction (p : Params) (c : HouseholdLine) : Int :=
   ((ascendantsRaw c).map (elderlyCareDeductionFor p c)).foldl (· + ·) 0
 
 /-- IRO ss. 30/30A (1), (1A): lower band needs the entire year's no-60/no-Scheme facts. -/
@@ -494,7 +502,7 @@ def ascendantMaintained (r : Json) : Bool :=
   money || residence || jflag r "wholeYearResidenceWithoutFullConsideration" == some true
 
 /-- The sole eligible claimant subset; ss. 30/30A (5), 33 block competing deductions/claims. -/
-def ascendantEligible (p : Params) (c : Canon) (r : Json) : Bool :=
+def ascendantEligible (p : Params) (c : HouseholdLine) (r : Json) : Bool :=
   let key := jstr (jget r "personKey")
   let category := ascendantCategory r
   let deductionNone := match (jget r "elderlyResidentialCareDeductionAllowedCount").getNat? with
@@ -508,13 +516,13 @@ def ascendantEligible (p : Params) (c : Canon) (r : Json) : Bool :=
     jstr (jget a "selectedAllowance") == category && jstr (jget a "selectedClaimant") == "adult1" &&
     singleEligibleClaimant a "eligibleParentOrGrandparentClaimantCount"
 
-def ascendantAllowance (p : Params) (c : Canon) : Int :=
+def ascendantAllowance (p : Params) (c : HouseholdLine) : Int :=
   ((ascendantsRaw c).filter (ascendantEligible p c)).foldl (fun total r =>
     let amount := ascendantBand p r
     total + amount + if jflag r "wholeYearResidenceWithoutFullConsideration" == some true then amount else 0) 0
 
 /-- IRO s. 31A (1), (4) (b), (c): DDA distinct from the parent/grandparent allowance. -/
-def disabledAscendantAllowance (p : Params) (c : Canon) : Int :=
+def disabledAscendantAllowance (p : Params) (c : HouseholdLine) : Int :=
   let eligible (r : Json) : Bool :=
     let a := jget r "disabledAllocation"
     let scheme := jflag r "governmentDisabilityAllowanceEligibleAtAnyTimeDuringYear" == some true ||
@@ -534,30 +542,35 @@ def disabledAscendantAllowance (p : Params) (c : Canon) : Int :=
         jflag a "commissionerSatisfiedAgreement" == some true))
   Int.ofNat ((ascendantsRaw c).filter eligible).length * p.disabledDependant
 
+/-- Read primary key `k1`, falling back to declared global alias `k2` when `k1` is absent or zero. -/
+def jnum2 (j : Json) (k1 k2 : String) : Int :=
+  let v := jnum (jget j k1)
+  if v != 0 then v else jnum (jget j k2)
+
 /-- Maximum age at year-end for a child born on or after 25 October 2023 (IRO ss. 26E (2A) (b) (i), 26Y (5A) (b) (i)). -/
 def newbornMaxAge (p : Params) : Nat := if p.ya == "2025/26" then 2 else 3
 
 /-- Sch. 3D / Sch. 3G residence deduction ceiling: $100,000 basic, $120,000 with eligible child born on/after 25 Oct 2023. -/
-def residenceCeiling (p : Params) (c : Canon) : Int :=
+def residenceCeiling (p : Params) (c : HouseholdLine) : Int :=
   if c.children.any (fun ch => ch.age ≤ newbornMaxAge p) then 120000 else 100000
 
 /-- IRO s. 12 (1) (e), Sch. 3A: expenses of self-education paid by the employee, capped at $100,000 per person. -/
-def selfEducationDeduction (c : Canon) (i : Nat) : Int :=
-  min (pos (jnum (jget (adultRaw c i) "selfEducationExpenses"))) 100000
+def selfEducationDeduction (c : HouseholdLine) (i : Nat) : Int :=
+  min (pos (jnum2 (adultRaw c i) "selfEducationExpenses" "educationExpense")) 100000
 
 /-- IRO s. 26E, Sch. 3D: home loan interest deduction (household aggregate + per-adult claims, capped at the year's dwelling ceiling). -/
-def homeLoanInterestAdult (p : Params) (c : Canon) (i : Nat) : Int :=
+def homeLoanInterestAdult (p : Params) (c : HouseholdLine) (i : Nat) : Int :=
   min (pos (jnum (jget (adultRaw c i) "homeLoanInterest"))) (residenceCeiling p c)
 
-def homeLoanInterestHousehold (p : Params) (c : Canon) : Int :=
+def homeLoanInterestHousehold (p : Params) (c : HouseholdLine) : Int :=
   min (pos (jnum (jget c.raw "homeLoanInterest"))) (residenceCeiling p c)
 
 /-- IRO ss. 26X-26Y, Sch. 3G: deduction for domestic rents (household aggregate + per-adult claims, capped at the year's tenancy ceiling). -/
-def domesticRentsAdult (p : Params) (c : Canon) (i : Nat) : Int :=
-  min (pos (jnum (jget (adultRaw c i) "domesticRents"))) (residenceCeiling p c)
+def domesticRentsAdult (p : Params) (c : HouseholdLine) (i : Nat) : Int :=
+  min (pos (jnum2 (adultRaw c i) "domesticRents" "qualifyingRent")) (residenceCeiling p c)
 
-def domesticRentsHousehold (p : Params) (c : Canon) : Int :=
-  min (pos (jnum (jget c.raw "domesticRents"))) (residenceCeiling p c)
+def domesticRentsHousehold (p : Params) (c : HouseholdLine) : Int :=
+  min (pos (jnum2 c.raw "domesticRents" "qualifyingRent")) (residenceCeiling p c)
 
 /-- IRO s. 26K (3), Sch. 3E: qualifying VHIS premiums, capped at $8,000 per insured person. -/
 def vhisFromJson (j : Json) : Int :=
@@ -565,28 +578,29 @@ def vhisFromJson (j : Json) : Int :=
     | .arr a => a.toList.foldl (fun acc x => acc + min (pos (jnum x)) 8000) 0
     | _ => 0
   let count := match (jget j "vhisInsuredCount").getNat? with | .ok n => max 1 n | _ => 1
-  let lump := min (pos (jnum (jget j "vhisPremiums"))) (8000 * Int.ofNat count)
+  let lump := min (pos (jnum2 j "vhisPremiums" "healthInsurancePremiums")) (8000 * Int.ofNat count)
   perInsured + lump
 
-def vhisAdult (c : Canon) (i : Nat) : Int := vhisFromJson (adultRaw c i)
-def vhisHousehold (c : Canon) : Int := vhisFromJson c.raw
+def vhisAdult (c : HouseholdLine) (i : Nat) : Int := vhisFromJson (adultRaw c i)
+def vhisHousehold (c : HouseholdLine) : Int := vhisFromJson c.raw
 
 /-- IRO ss. 26O, 26S, 26U, Sch. 3F: per-adult qualifying deferred annuity premiums and TVC MPF contributions. -/
-def qdapTvcAdultOwn (c : Canon) (i : Nat) : Int :=
-  pos (jnum (jget (adultRaw c i) "qualifyingAnnuityPremiums")) + pos (jnum (jget (adultRaw c i) "tvcContributions"))
+def qdapTvcAdultOwn (c : HouseholdLine) (i : Nat) : Int :=
+  let r := adultRaw c i
+  pos (jnum (jget r "qualifyingAnnuityPremiums")) + pos (jnum2 r "tvcContributions" "pensionContributions")
 
-def qdapHousehold (c : Canon) : Int :=
+def qdapHousehold (c : HouseholdLine) : Int :=
   pos (jnum (jget c.raw "qualifyingAnnuityPremiums"))
 
 /-- Direct per-adult elderly residential care expenses (IRO s. 26D, Sch. 3C) when `dependentAscendants` is not used. -/
-def directElderlyCareAdult (p : Params) (c : Canon) (i : Nat) : Int :=
+def directElderlyCareAdult (p : Params) (c : HouseholdLine) (i : Nat) : Int :=
   if !(ascendantsRaw c).isEmpty then 0 else
   let r := adultRaw c i
   let cnt := match (jget r "elderlyCareDependantCount").getNat? with | .ok n => max 1 n | _ => 1
   min (pos (jnum (jget r "elderlyCareExpenses"))) (p.elderlyCareMax * Int.ofNat cnt)
 
 /-- Direct per-adult dependent parent/grandparent counts (IRO ss. 30, 30A, Sch. 4) when `dependentAscendants` is not used. -/
-def directParentAllowanceAdult (p : Params) (c : Canon) (i : Nat) : Int :=
+def directParentAllowanceAdult (p : Params) (c : HouseholdLine) (i : Nat) : Int :=
   if !(ascendantsRaw c).isEmpty then 0 else
   let r := adultRaw c i
   let natOf (k : String) : Int := match (jget r k).getNat? with | .ok n => Int.ofNat n | _ => 0
@@ -596,7 +610,7 @@ def directParentAllowanceAdult (p : Params) (c : Canon) (i : Nat) : Int :=
     + natOf "dependentParents55To59Residing" * (2 * p.ascendant55To59)
 
 /-- The household's salaries tax for the year of `p`. -/
-def compute (p : Params) (c : Canon) : Result :=
+def compute (p : Params) (c : HouseholdLine) : Result :=
   let a1 : Adult := c.adults.headD {}
   let kids := childAllowance p c + disabledChildAllowance p c
   let gifts := if pos c.charitable ≥ p.donationMin then pos c.charitable else 0
@@ -619,7 +633,7 @@ def compute (p : Params) (c : Canon) : Result :=
     let vh1 := vhisHh + vhisAdult c 0
     let care1 := elderlyCareDeduction p c + directElderlyCareAdult p c 0
     let d1 := ed1 + ownDed p i1Raw m1 tvc1 gifts + hli1 + dr1 + vh1 + care1
-    { mode := "single", childTo := "adult 1",
+    { mode := .single, childTo := "adult 1",
       items := [assess p "adult 1" i1 d1 (p.basic + pd1 + kids + spa + siblingAllowance p c + disabledSiblingAllowance p c + ascendantAllowance p c + disabledAscendantAllowance p c)].filter (·.income > 0) }
   | some a2 =>
     let i2Raw := assessableIncome p c 1 a2
@@ -656,26 +670,26 @@ def compute (p : Params) (c : Canon) : Result :=
         let j := assess p "adults 1 and 2 (joint assessment)" (i1 + i2) jd (p.married + kids + pd1 + pd2)
         let condA := sep.1.any fun a => a.deductions + a.allowances > a.income
         let condB := sep.1.all fun a => a.nci > 0
-        if (condA || condB) && j.due < total sep.1 then { mode := "joint", childTo := "adults 1 and 2", items := [j] }
-        else { mode := "separate", childTo := sep.2, items := sep.1 }
+        if (condA || condB) && j.due < total sep.1 then { mode := .joint, childTo := "adults 1 and 2", items := [j] }
+        else { mode := .separate, childTo := sep.2, items := sep.1 }
       else if i1 > 0 then
         let jd1 := ed1 + ownDed p i1Raw m1 (t1 + t2) (g1 + g2)
           + min (hliHh + homeLoanInterestAdult p c 0 + homeLoanInterestAdult p c 1) resCap
           + min (drHh + domesticRentsAdult p c 0 + domesticRentsAdult p c 1) resCap
           + vhisHh + vhisAdult c 0 + vhisAdult c 1 + care1 + care2
-        { mode := "separate", childTo := "adult 1", items := [assess p "adult 1" i1 jd1 (zeroIncomeSpouseAllowance p c 1 + kids + pd1 + pd2 + disabledSpouseAllowance p c 1)] }
+        { mode := .separate, childTo := "adult 1", items := [assess p "adult 1" i1 jd1 (zeroIncomeSpouseAllowance p c 1 + kids + pd1 + pd2 + disabledSpouseAllowance p c 1)] }
       else if i2 > 0 then
         let jd2 := ed2 + ownDed p i2Raw m2 (t1 + t2) (g1 + g2)
           + min (hliHh + homeLoanInterestAdult p c 0 + homeLoanInterestAdult p c 1) resCap
           + min (drHh + domesticRentsAdult p c 0 + domesticRentsAdult p c 1) resCap
           + vhisHh + vhisAdult c 0 + vhisAdult c 1 + care1 + care2
-        { mode := "separate", childTo := "adult 2", items := [assess p "adult 2" i2 jd2 (zeroIncomeSpouseAllowance p c 0 + kids + pd1 + pd2 + disabledSpouseAllowance p c 0)] }
-      else { mode := "separate", childTo := "", items := [] }
+        { mode := .separate, childTo := "adult 2", items := [assess p "adult 2" i2 jd2 (zeroIncomeSpouseAllowance p c 0 + kids + pd1 + pd2 + disabledSpouseAllowance p c 0)] }
+      else { mode := .separate, childTo := "", items := [] }
     else
       let s1 := [assess p "adult 1" i1 d1 (p.basic + pd1 + kids + singleParentAllowance p c 0), assess p "adult 2" i2 d2 (p.basic + pd2)]
       let s2 := [assess p "adult 1" i1 d1 (p.basic + pd1), assess p "adult 2" i2 d2 (p.basic + pd2 + kids + singleParentAllowance p c 1)]
       let sep := if total s2 < total s1 then (s2, "adult 2") else (s1, "adult 1")
-      { mode := "separate", childTo := sep.2, items := sep.1.filter (·.income > 0) }
+      { mode := .separate, childTo := sep.2, items := sep.1.filter (·.income > 0) }
 
 def Result.total (r : Result) : Int := Salaries.total r.items
 
@@ -693,7 +707,7 @@ def assessedJson (a : Assessed) : Json :=
     ("taxBeforeReduction", toJson a.gross), ("reduction", toJson a.cut), ("tax", toJson a.due)]
 
 /-- The PIT line of the year of `p` (the 1.x output fields, so `jsonIncomeTax` reads it; MPF is not a tax). -/
-def line (p : Params) (_ : List String) (c : Canon) : Json :=
+def line (p : Params) (_ : List String) (c : HouseholdLine) : Json :=
   let mandatoryBenefitKnown := c.adults.zipIdx.any (fun (a, i) => (mandatoryMpfBenefitExclusion p c i a).isSome)
   let p := if mandatoryBenefitKnown then
       { p with statute := p.statute ++ "; s. 8 (2) (cb): actual mandatory MPF accrued benefit received from approved trustee on supplied statutory living-person release ground; only the component already included in this adult's pension is excluded" }
@@ -831,7 +845,7 @@ def line (p : Params) (_ : List String) (c : Canon) : Json :=
     ("incomeTax", toJson r.total), ("surtaxes", Json.mkObj []), ("localIncomeTax", toJson (0 : Int)),
     ("employeeSocial", toJson (0 : Int)), ("benefits", toJson (0 : Int)),
     ("detail", Json.mkObj [("tax", Json.str "Salaries tax"), ("yearOfAssessment", Json.str p.ya),
-      ("assessment", Json.str r.mode), ("childAllowancesClaimedBy", Json.str r.childTo),
+      ("assessment", Json.str r.mode.label), ("childAllowancesClaimedBy", Json.str r.childTo),
       ("mpfMandatoryContributions", Json.arr mpf), ("assessments", Json.arr (r.items.map assessedJson).toArray),
       ("statute", Json.str p.statute),
       ("note", Json.str "MPF contributions (Cap. 485) are paid to private trustees, not a tax: deducted under s. 26G, not charged; interest, dividends and capital gains of individuals are not chargeable to salaries tax")]),
@@ -939,17 +953,17 @@ def notes (p : Params) (g : CanonGlobal) : List String :=
 #guard mpfMandatory 17 400000 == 0
 
 -- households (an employee of 65 or over pays no MPF, as in the IRD examples)
-def hEx1 : Canon := { id := "a", adults := [{ age := 66, wages := 380000 }] }
-def hEx1m : Canon := { id := "a", adults := [{ age := 40, wages := 380000 }] }
-def hEx2 : Canon := { id := "a", adults := [{ age := 66, wages := 500000 }], children := [{ age := 3 }], pensionContributions := 60000, raw := Json.mkObj [("children", Json.arr #[Json.mkObj [("care", Json.str "soleThroughoutYear"), ("caregiverAdult", toJson (0 : Nat))]])] }
-def hJoint : Canon := { id := "a", married := true, adults := [{ age := 66, wages := 800000 }, { age := 66, wages := 50000 }] }
-def hSep : Canon := { id := "a", married := true, adults := [{ age := 66, wages := 400000 }, { age := 66, wages := 400000 }] }
-def hOne : Canon := { id := "a", married := true, adults := [{ age := 66, wages := 600000 }, { age := 66 }] }
-def hBirth : Canon := { id := "a", married := true, adults := [{ age := 66, wages := 1000000 }, { age := 66 }], children := [{ age := 0 }] }
-def hNext : Canon := { id := "a", married := true, adults := [{ age := 66, wages := 1000000 }, { age := 66 }], children := [{ age := 1 }] }
-def h19 : Canon := { id := "a", adults := [{ age := 66, wages := 500000 }], children := [{ age := 19 }] }
-def h19s : Canon := { h19 with raw := Json.mkObj [("children", Json.arr #[Json.mkObj [("age", toJson (19 : Nat)), ("student", Json.bool true), ("care", Json.str "soleThroughoutYear"), ("caregiverAdult", toJson (0 : Nat))]])] }
-def hNone : Canon := { id := "a", adults := [{ age := 40, wages := 100000 }] }
+def hEx1 : HouseholdLine := { id := "a", adults := [{ age := 66, wages := 380000 }] }
+def hEx1m : HouseholdLine := { id := "a", adults := [{ age := 40, wages := 380000 }] }
+def hEx2 : HouseholdLine := { id := "a", adults := [{ age := 66, wages := 500000 }], children := [{ age := 3 }], pensionContributions := 60000, raw := Json.mkObj [("children", Json.arr #[Json.mkObj [("care", Json.str "soleThroughoutYear"), ("caregiverAdult", toJson (0 : Nat))]])] }
+def hJoint : HouseholdLine := { id := "a", married := true, adults := [{ age := 66, wages := 800000 }, { age := 66, wages := 50000 }] }
+def hSep : HouseholdLine := { id := "a", married := true, adults := [{ age := 66, wages := 400000 }, { age := 66, wages := 400000 }] }
+def hOne : HouseholdLine := { id := "a", married := true, adults := [{ age := 66, wages := 600000 }, { age := 66 }] }
+def hBirth : HouseholdLine := { id := "a", married := true, adults := [{ age := 66, wages := 1000000 }, { age := 66 }], children := [{ age := 0 }] }
+def hNext : HouseholdLine := { id := "a", married := true, adults := [{ age := 66, wages := 1000000 }, { age := 66 }], children := [{ age := 1 }] }
+def h19 : HouseholdLine := { id := "a", adults := [{ age := 66, wages := 500000 }], children := [{ age := 19 }] }
+def h19s : HouseholdLine := { h19 with raw := Json.mkObj [("children", Json.arr #[Json.mkObj [("age", toJson (19 : Nat)), ("student", Json.bool true), ("care", Json.str "soleThroughoutYear"), ("caregiverAdult", toJson (0 : Nat))]])] }
+def hNone : HouseholdLine := { id := "a", adults := [{ age := 40, wages := 100000 }] }
 
 -- provenance: regression (expected values are the model's own output; not evidence of legal correctness)
 #guard (compute p25 hEx1).total == 21160
@@ -959,10 +973,10 @@ def hNone : Canon := { id := "a", adults := [{ age := 40, wages := 100000 }] }
 #guard ((compute p25 hEx2).items.map (·.gross)) == [920]
 -- joint (Mrs' allowance exceeds her income, s. 10 (2) (a)): 850,000 - 264,000 = 586,000: 81,620 - 3,000
 -- provenance: regression (expected values are the model's own output; not evidence of legal correctness)
-#guard (compute p25 hJoint).mode == "joint"
+#guard (compute p25 hJoint).mode == .joint
 #guard (compute p25 hJoint).total == 78620
 -- separate: 2 x (27,560 - 3,000)
-#guard (compute p25 hSep).mode == "separate"
+#guard (compute p25 hSep).mode == .separate
 #guard (compute p25 hSep).total == 49120
 -- one spouse with income: married person's allowance (s. 29 (1) (b) (i)): NCI 336,000: 39,120 - 3,000
 -- provenance: regression (expected values are the model's own output; not evidence of legal correctness)
@@ -984,5 +998,30 @@ def hNone : Canon := { id := "a", adults := [{ age := 40, wages := 100000 }] }
 #guard (charges (line p25 [] hNone)).length == 1
 #guard (charges Json.null).isEmpty
 #guard jsonIncomeTax (line p25 [] hSep) == 49120
+
+-- O3C literal pins: begin
+-- provenance: statute (IRO s. 31 (1) (a)-(c): child under 18, or 18-24 in full-time education)
+def o3cStud : HouseholdLine := { id := "a", adults := [{ age := 40, wages := 100000 }], children := [{ age := 25 }], raw := Json.mkObj [("children", Json.arr #[Json.mkObj [("student", Json.bool false)]])] }
+-- provenance: regression (expected values are the model's own output; not evidence of legal correctness)
+#guard childEligible hNone 0 17 && !childEligible hNone 0 18
+#guard childEligible h19s 0 24 && !childEligible h19s 0 25
+#guard childUnknown hNone 0 18 && !childUnknown hNone 0 17
+#guard !childUnknown o3cStud 0 24 && childUnknown o3cStud 0 25
+-- provenance: statute (IRO s. 30B (1), (3): sibling under 18, 18-24 in full-time education, or 18+ incapacitated)
+def o3cSib (age : Nat) (ft inc : Bool) : Json := Json.mkObj [("personKey", Json.str "s1"), ("relationship", Json.str "fullBloodSibling"), ("care", Json.str "sole"), ("unmarriedAtCare", Json.bool true), ("ageAtCare", toJson age), ("fullTimeEducationAtCare", Json.bool ft), ("incapacitatedForWorkAtCare", Json.bool inc), ("allocation", Json.mkObj [("selectedAllowance", Json.str "sibling"), ("selectedClaimant", Json.str "adult1"), ("reason", Json.str "siblingAndChildClaims"), ("commissionerSatisfiedAgreement", Json.bool true)])]
+def o3cSibE (age : Nat) (ft inc : Bool) : Bool :=
+  siblingEligible { id := "a", adults := [{ age := 40, wages := 400000 }], raw := Json.mkObj [("dependentSiblings", Json.arr #[o3cSib age ft inc])] } (o3cSib age ft inc)
+-- provenance: regression (expected values are the model's own output; not evidence of legal correctness)
+#guard o3cSibE 17 false false && !o3cSibE 18 false false
+#guard o3cSibE 24 true false && !o3cSibE 25 true false
+#guard o3cSibE 18 false true
+-- provenance: statute (IRO ss. 30/30A (4): maintained if "not less than $12,000" paid, or resided continuously at least 6 months)
+#guard ascendantMaintained (Json.mkObj [("monetaryMaintenancePaidDuringYear", toJson (12000 : Nat))])
+#guard !ascendantMaintained (Json.mkObj [("monetaryMaintenancePaidDuringYear", toJson (11999 : Nat))])
+#guard ascendantMaintained (Json.mkObj [("continuousResidenceMonthsWithoutFullConsideration", toJson (6 : Nat))])
+#guard !ascendantMaintained (Json.mkObj [("continuousResidenceMonthsWithoutFullConsideration", toJson (5 : Nat))])
+#guard ascendantMaintained (Json.mkObj [("continuousResidenceMonthsWithoutFullConsideration", toJson (12 : Nat))])
+#guard !ascendantMaintained (Json.mkObj [("continuousResidenceMonthsWithoutFullConsideration", toJson (13 : Nat))])
+-- O3C literal pins: end
 
 end CnhkGlobal.Salaries
